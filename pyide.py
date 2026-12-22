@@ -10,6 +10,7 @@ import operator
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,18 +28,52 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = ""
 
-C = dict(
+THEME_DARK = dict(
     bg="#181a20", chrome="#1e2128", panel="#262a33", line="#2c313b", term="#13151a",
     text="#d7dce5", dim="#7f8896", accent="#6ea8ff", run="#2fa968", run_hi="#3dc57c",
     err="#ff6b6b", gutter="#4e5666", sel="#2f4f7f", status="#1e2128",
+    btn="#303642", btn_act="#3b4252", disabled="#666666", scroll="#424242", scroll_arrow="#aaaaaa",
+    pb_bg="#2a1c1c", pb_title="#ff9d9d", pb_text="#e3cccc", pb_btn="#4a3030", pb_btn_fg="#ffd9d9",
+    pb_btn_act="#5c3a3a", cyan="#7ee0f5", outfg="#e6e6e6", o_err="#f48771", o_caret="#ff6b6b",
+    red2="#ff8b8b", o_meta="#7d8590", o_bad="#d88a8a", o_good="#6fbf8a", o_link="#ffb4a3",
+    step_bg="#14202e", step_btn="#26384d", step_btn_act="#34506f", step_btn_fg="#ffffff", amber="#ffd166",
+    step_in="#0c141d", step_fg="#c9d4e0", vars_fg="#d4d4d4", vars_h="#8fa3b8", chg_bg="#4b3a00",
+    vars_dim="#6f7f90", inactive_sel="#3a3d41", curline="#20242c", errline="#2c1a1a", stepline="#26405f",
+    findmatch="#4d4420", bmatch="#3b4a66", errrange="#6a2222", gutter_cur="#c6c6c6", caret_col="#ffffff",
+    sel_fg="#ffffff",
 )
-SYN = dict(
+THEME_LIGHT = dict(
+    bg="#ffffff", chrome="#eef0f4", panel="#e4e7ed", line="#d5d9e0", term="#f7f8fa",
+    text="#1f2430", dim="#6b7280", accent="#2f6fdb", run="#1f9d5c", run_hi="#27b36b",
+    err="#d92d20", gutter="#9aa3b2", sel="#b9d3ff", status="#eef0f4",
+    btn="#dfe3ea", btn_act="#cdd3dd", disabled="#a0a7b4", scroll="#c4c8d0", scroll_arrow="#5b6270",
+    pb_bg="#fdeceb", pb_title="#b42318", pb_text="#5a3a38", pb_btn="#f6d2cf", pb_btn_fg="#7a1d16",
+    pb_btn_act="#efbdb8", cyan="#0b6e99", outfg="#1f2430", o_err="#c0341d", o_caret="#d92d20",
+    red2="#c0341d", o_meta="#6b7280", o_bad="#b4443a", o_good="#1a7f4b", o_link="#b54708",
+    step_bg="#e8eef7", step_btn="#cbd7e8", step_btn_act="#b7c8e0", step_btn_fg="#1f2430", amber="#9a6700",
+    step_in="#ffffff", step_fg="#2c3a4d", vars_fg="#1f2430", vars_h="#51657d", chg_bg="#fff1c2",
+    vars_dim="#7a8798", inactive_sel="#d9dde5", curline="#eef1f6", errline="#fdeceb", stepline="#cfe0ff",
+    findmatch="#fff0b3", bmatch="#c8d9f5", errrange="#f7c1bc", gutter_cur="#444b5a", caret_col="#1f2430",
+    sel_fg="#1f2430",
+)
+SYN_DARK = dict(
     k="#c678dd", k2="#56b6c2", s="#98c379", n="#d19a66", c="#5c6370", f="#61afef",
     t="#e5c07b", d="#e5c07b", v="#7fbfdc", sf="#56b6c2",
 )
+SYN_LIGHT = dict(
+    k="#a626a4", k2="#0f7e8a", s="#3b7a24", n="#b45309", c="#8a909c", f="#2457c5",
+    t="#a36b00", d="#a36b00", v="#2a6f97", sf="#0f7e8a",
+)
+C = dict(THEME_DARK)
+SYN = dict(SYN_DARK)
+
+
+def apply_theme(name):
+    C.update(THEME_LIGHT if name == "light" else THEME_DARK)
+    SYN.update(SYN_LIGHT if name == "light" else SYN_DARK)
 
 LOGO_128 = (
     "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAn6ElEQVR42u2de5Rld1XnP/v3O+e+6tFV1a90+pEHIZ0XUZOQAZcB"
@@ -956,6 +991,11 @@ def _make_fix(src, d):
         b = off(d.get("end_line", ln), max(d.get("end_col", d["col"] + 1) - 1, 0))
         span = (a, max(a, b))
 
+    if name == "ModuleNotFoundError":
+        m = re.match(r"No module named '([\w.]+)'", msg)
+        pkg = pip_package(m.group(1)) if m else None
+        return {"desc": f"install '{pkg}' with pip", "edits": [], "pip": pkg} if pkg else None
+
     if name in ("SyntaxError", "IndentationError", "TabError"):
         if msg == "expected ':'":
             end = off(ln, _code_end(L))
@@ -1363,6 +1403,186 @@ def pump(stream, kind, q, rid):
 
 AC_BASE = set(keyword.kwlist) | {n for n in dir(builtins) if not n.startswith("_")}
 
+PIP_NAMES = {
+    "cv2": "opencv-python", "PIL": "pillow", "sklearn": "scikit-learn", "yaml": "pyyaml", "bs4": "beautifulsoup4",
+    "dotenv": "python-dotenv", "dateutil": "python-dateutil", "serial": "pyserial", "Crypto": "pycryptodome",
+    "skimage": "scikit-image", "docx": "python-docx", "pptx": "python-pptx", "git": "gitpython", "jwt": "pyjwt",
+    "OpenSSL": "pyopenssl", "magic": "python-magic", "attr": "attrs", "telegram": "python-telegram-bot",
+    "discord": "discord.py", "wx": "wxpython", "usb": "pyusb", "win32api": "pywin32", "win32com": "pywin32",
+    "psycopg2": "psycopg2-binary", "MySQLdb": "mysqlclient", "fitz": "pymupdf", "zmq": "pyzmq", "lxml": "lxml",
+}
+
+
+def pip_package(module):
+    top = module.split(".")[0]
+    pkg = PIP_NAMES.get(top, top)
+    return pkg if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", pkg) else None
+
+
+def symbols(src):
+    out = []
+    for i, line in enumerate(src.split("\n"), 1):
+        m = re.match(r"([ \t]*)(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)", line)
+        if m:
+            out.append((m.group(2), m.group(3), i, len(m.group(1).expandtabs(4))))
+    return out
+
+
+def merge_fixes(fixes):
+    taken, edits, seen, n = [], [], set(), 0
+    for fx in fixes:
+        e = fx["edits"]
+        key = tuple(e)
+        if not e or key in seen:
+            continue
+        seen.add(key)
+        if any(a <= d and c <= b for a, b, _ in e for c, d, _ in taken):
+            continue
+        taken.extend(e)
+        edits.extend(e)
+        n += 1
+    return n, edits
+
+
+KW_SET = set(keyword.kwlist)
+
+
+def call_context(before):
+    stack, i, n = [], 0, len(before)
+    while i < n:
+        c = before[i]
+        if c == "#":
+            j = before.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c in "\"'":
+            if before.startswith(c * 3, i):
+                j = before.find(c * 3, i + 3)
+                if j < 0:
+                    return None
+                i = j + 3
+                continue
+            j = i + 1
+            while j < n and before[j] != c and before[j] != "\n":
+                j += 2 if before[j] == "\\" else 1
+            if j >= n:
+                return None
+            i = j + 1
+            continue
+        if c in "([{":
+            stack.append([c, i, 0])
+        elif c in ")]}":
+            if stack:
+                stack.pop()
+        elif c == "," and stack:
+            stack[-1][2] += 1
+        i += 1
+    for ch, pos, commas in reversed(stack):
+        if ch != "(":
+            continue
+        head = before[:pos]
+        if re.search(r"\b(?:def|class)\s+\w+\s*$", head):
+            return None
+        m = re.search(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*$", head)
+        if not m or m.group(1).split(".")[-1] in KW_SET:
+            continue
+        return m.group(1), commas
+    return None
+
+
+def _params_from_def(src, start):
+    depth, q, i, cur, out, n = 0, None, start, [], [], len(src)
+    while i < n:
+        c = src[i]
+        if q:
+            cur.append(c)
+            if c == "\\" and i + 1 < n:
+                cur.append(src[i + 1])
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in "\"'":
+            q = c
+            cur.append(c)
+        elif c == "#":
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif c in "([{":
+            depth += 1
+            cur.append(c)
+        elif c in ")]}":
+            if depth == 0:
+                if c != ")":
+                    return None
+                last = re.sub(r"\s+", " ", "".join(cur)).strip()
+                if last:
+                    out.append(last)
+                return out
+            depth -= 1
+            cur.append(c)
+        elif c == "," and depth == 0:
+            out.append(re.sub(r"\s+", " ", "".join(cur)).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    return None
+
+
+def _object_params(obj):
+    sig = inspect.signature(obj)
+    out, star, posonly = [], False, False
+    for p in sig.parameters.values():
+        if posonly and p.kind != p.POSITIONAL_ONLY:
+            out.append("/")
+            posonly = False
+        if p.kind == p.KEYWORD_ONLY and not star:
+            out.append("*")
+            star = True
+        if p.kind == p.VAR_POSITIONAL:
+            star = True
+        out.append(str(p))
+        posonly = p.kind == p.POSITIONAL_ONLY
+    if posonly:
+        out.append("/")
+    return out
+
+
+def signature_for(callee, src):
+    if "." not in callee:
+        m = re.search(r"(?m)^[ \t]*(?:async\s+)?def\s+%s\s*\(" % re.escape(callee), src)
+        if m:
+            ps = _params_from_def(src, m.end())
+            if ps is not None:
+                return callee, ps
+        obj = getattr(builtins, callee, None)
+    else:
+        mod, _, fn = callee.rpartition(".")
+        obj = None
+        if mod in SAFE_MODULES and re.search(r"(?m)^\s*import\s+[^\n#]*\b%s\b" % re.escape(mod), src):
+            try:
+                obj = getattr(__import__(mod), fn, None)
+            except Exception:
+                obj = None
+    if obj is None or not callable(obj):
+        return None
+    try:
+        return callee, _object_params(obj)
+    except (ValueError, TypeError):
+        return None
+
+
+def active_param(params, idx):
+    real = [i for i, p in enumerate(params) if p not in ("/", "*")]
+    if not real:
+        return None
+    if idx < len(real):
+        return real[idx]
+    return real[-1] if params[real[-1]].startswith("*") else None
+
+
 def settings_path():
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "PyIDE", "settings.json")
@@ -1391,6 +1611,17 @@ def parse_version(v):
     return tuple(n + [0] * (3 - len(n)))
 
 
+WHATS_NEW = {
+    "1.2.0": (
+        "\u2022  Install missing packages with one click (a Fix button appears for ModuleNotFoundError)\n"
+        "\u2022  Your open files and cursor positions come back when you restart. File \u25B8 Open Recent\n"
+        "\u2022  Parameter hints appear while you type a function call\n"
+        "\u2022  Light and dark themes (View menu)\n"
+        "\u2022  Go to symbol (Ctrl+R) and go to definition (F12 or Ctrl+click)\n"
+        "\u2022  \"Fix all\" repairs every fixable problem at once\n"
+        "\u2022  Run with command-line arguments (Run menu)"),
+}
+
 GUIDE = [
     ("Welcome to PyIDE",
      "A light, fast Python editor that tells you what went wrong, in plain words, and often fixes it "
@@ -1416,6 +1647,7 @@ GUIDE = [
      "Find / replace:   Ctrl+F   Ctrl+H\n"
      "Everything:   Ctrl+Shift+P opens the command palette\n"
      "Comment lines:   Ctrl+/        Zoom:   Ctrl + and Ctrl -\n"
+     "Jump:   Ctrl+R symbols in this file   F12 or Ctrl+click go to definition\n"
      "Suggestions pop up as you type: Up/Down to choose, Enter or Tab to accept.",
      None),
 ]
@@ -1430,6 +1662,7 @@ class Doc:
         self.run_diag = None
         self.run_src = ""
         self._diag_src = ""
+        self.args = ""
 
 
 def _doc_attr(name):
@@ -1447,6 +1680,10 @@ class IDE:
 
     def __init__(self, root, path=None):
         self.root = root
+        self.settings = load_settings()
+        apply_theme(self.settings.get("theme", "dark"))
+        self.recent = [x for x in self.settings.get("recent", []) if isinstance(x, str)][:10]
+        self._sig_on = False
         self.doc = Doc()
         self.docs = [self.doc]
         self.run_doc = None
@@ -1520,16 +1757,20 @@ class IDE:
         if files:
             for f in files:
                 self.open_path(f)
-        else:
+        elif not self.restore_session():
             self.set_text(STARTER)
         self._det = threading.Thread(target=self.detect_version, daemon=True)
         self._det.start()
         self.poll()
-        self.settings = load_settings()
-        if not self.settings.get("guide_seen"):
-            self.settings["guide_seen"] = True
-            save_settings(self.settings)
+        first = not self.settings.get("guide_seen")
+        newer = self.settings.get("version") != APP_VERSION
+        self.settings["guide_seen"] = True
+        self.settings["version"] = APP_VERSION
+        save_settings(self.settings)
+        if first:
             root.after(600, self.show_guide)
+        elif newer and APP_VERSION in WHATS_NEW:
+            root.after(600, self.show_whats_new)
         root.after(2500, self.check_update)
 
     def build_menu(self):
@@ -1539,6 +1780,8 @@ class IDE:
         f.add_command(label="Open…", accelerator="Ctrl+O", command=self.open_dialog)
         f.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
         f.add_command(label="Save As…", accelerator="Ctrl+Shift+S", command=self.save_as)
+        self.recent_menu = tk.Menu(f, tearoff=0)
+        f.add_cascade(label="Open Recent", menu=self.recent_menu)
         f.add_separator()
         f.add_command(label="Exit", command=self.quit)
         m.add_cascade(label="File", menu=f)
@@ -1546,9 +1789,19 @@ class IDE:
         ed.add_command(label="Find", accelerator="Ctrl+F", command=self.open_find)
         ed.add_command(label="Replace", accelerator="Ctrl+H", command=lambda: self.open_find(True))
         ed.add_command(label="Toggle comment", accelerator="Ctrl+/", command=self.toggle_comment)
+        ed.add_command(label="Fix all problems", command=self.fix_all)
+        ed.add_separator()
+        ed.add_command(label="Go to symbol\u2026", accelerator="Ctrl+R", command=self.open_symbols)
+        ed.add_command(label="Go to definition", accelerator="F12", command=self.goto_definition)
         ed.add_separator()
         ed.add_command(label="Command palette", accelerator="Ctrl+Shift+P", command=self.open_palette)
         m.add_cascade(label="Edit", menu=ed)
+        vw = tk.Menu(m, tearoff=0)
+        vw.add_command(label="Switch light / dark theme", command=self.toggle_theme)
+        vw.add_separator()
+        vw.add_command(label="Zoom in", accelerator="Ctrl++", command=lambda: self.zoom(1))
+        vw.add_command(label="Zoom out", accelerator="Ctrl+-", command=lambda: self.zoom(-1))
+        m.add_cascade(label="View", menu=vw)
         r = tk.Menu(m, tearoff=0)
         r.add_command(label="Run", accelerator="F5", command=self.run)
         r.add_command(label="Stop", accelerator="Shift+F5", command=self.stop)
@@ -1556,6 +1809,8 @@ class IDE:
         r.add_command(label="Step through (next step)", accelerator="F8", command=self.start_step)
         r.add_command(label="Previous step", accelerator="Shift+F8", command=lambda: self.step_by(-1))
         r.add_command(label="Exit stepping", accelerator="Esc", command=self.exit_step)
+        r.add_separator()
+        r.add_command(label="Command-line arguments\u2026", command=self.set_args)
         m.add_cascade(label="Run", menu=r)
         e = tk.Menu(m, tearoff=0)
         for name, code in EXAMPLES:
@@ -1568,14 +1823,15 @@ class IDE:
         h.add_command(label="About PyIDE", command=self.show_about)
         m.add_cascade(label="Help", menu=h)
         self.root.config(menu=m)
+        self.refresh_recent()
 
     def btn(self, parent, text, cmd, bg=None, fg=None, bold=False, hover=None):
-        b = tk.Button(parent, text=text, command=cmd, bd=0, relief="flat", padx=14, pady=5,
-                      bg=bg or C["panel"], fg=fg or C["text"], activebackground=C["run_hi"] if bg == C["run"] else "#333",
-                      activeforeground="#fff", disabledforeground="#666", cursor="hand2",
-                      font=(self.ui_font.actual("family"), 10, "bold" if bold else "normal"))
         base = bg or C["panel"]
-        hover = hover or (C["run_hi"] if bg == C["run"] else "#303642")
+        hover = hover or (C["run_hi"] if bg == C["run"] else C["btn"])
+        b = tk.Button(parent, text=text, command=cmd, bd=0, relief="flat", padx=14, pady=5,
+                      bg=base, fg=fg or C["text"], activebackground=hover,
+                      activeforeground="#fff" if bg else C["text"], disabledforeground=C["disabled"], cursor="hand2",
+                      font=(self.ui_font.actual("family"), 10, "bold" if bold else "normal"))
         b.bind("<Enter>", lambda e: b.cget("state") == "normal" and b.config(bg=hover))
         b.bind("<Leave>", lambda e: b.cget("state") == "normal" and b.config(bg=base))
         return b
@@ -1587,10 +1843,10 @@ class IDE:
             st.theme_use("clam")
         except tk.TclError:
             pass
-        st.configure("Dark.Vertical.TScrollbar", troughcolor=C["bg"], background="#424242",
-                     bordercolor=C["bg"], arrowcolor="#aaaaaa", lightcolor="#424242", darkcolor="#424242")
-        st.configure("Dark.Horizontal.TScrollbar", troughcolor=C["bg"], background="#424242",
-                     bordercolor=C["bg"], arrowcolor="#aaaaaa", lightcolor="#424242", darkcolor="#424242")
+        st.configure("Dark.Vertical.TScrollbar", troughcolor=C["bg"], background=C["scroll"],
+                     bordercolor=C["bg"], arrowcolor=C["scroll_arrow"], lightcolor=C["scroll"], darkcolor=C["scroll"])
+        st.configure("Dark.Horizontal.TScrollbar", troughcolor=C["bg"], background=C["scroll"],
+                     bordercolor=C["bg"], arrowcolor=C["scroll_arrow"], lightcolor=C["scroll"], darkcolor=C["scroll"])
 
         top = tk.Frame(r, bg=C["chrome"], padx=10, pady=7)
         top.pack(fill="x")
@@ -1625,14 +1881,14 @@ class IDE:
 
         left = tk.Frame(pw, bg=C["bg"])
         pw.add(left, stretch="always", minsize=300, width=720)
-        PB = "#2a1c1c"
+        PB = C["pb_bg"]
         ui_bold = tkfont.Font(family=self.ui_font.actual("family"), size=10, weight="bold")
         self.problem = tk.Frame(left, bg=PB)
-        self.pb_title = tk.Label(self.problem, text="", bg=PB, fg="#ff9d9d", anchor="w", justify="left",
+        self.pb_title = tk.Label(self.problem, text="", bg=PB, fg=C["pb_title"], anchor="w", justify="left",
                                  font=ui_bold, cursor="hand2", wraplength=640)
         self.pb_title.pack(fill="x", padx=12, pady=(8, 2))
         self.pb_title.bind("<Button-1>", lambda e: self.goto_diag())
-        self.pb_text = tk.Label(self.problem, text="", bg=PB, fg="#e3cccc", anchor="w", justify="left",
+        self.pb_text = tk.Label(self.problem, text="", bg=PB, fg=C["pb_text"], anchor="w", justify="left",
                                 font=self.ui_font, wraplength=640)
         self.pb_text.pack(fill="x", padx=12)
         pb_row = tk.Frame(self.problem, bg=PB)
@@ -1641,8 +1897,11 @@ class IDE:
                                 bg=C["run"], fg="#fff", activebackground=C["run_hi"], activeforeground="#fff",
                                 cursor="hand2", font=ui_bold)
         self.pb_next = tk.Button(pb_row, text="", command=self.goto_diag, bd=0, relief="flat", padx=12, pady=4,
-                                 bg="#4a3030", fg="#ffd9d9", activebackground="#5c3a3a", activeforeground="#fff",
+                                 bg=C["pb_btn"], fg=C["pb_btn_fg"], activebackground=C["pb_btn_act"], activeforeground=C["pb_btn_fg"],
                                  cursor="hand2", font=self.ui_font)
+        self.pb_all = tk.Button(pb_row, text="", command=self.fix_all, bd=0, relief="flat", padx=12, pady=4,
+                                bg=C["btn"], fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"],
+                                cursor="hand2", font=ui_bold)
         left.bind("<Configure>", lambda e: [w.config(wraplength=max(220, e.width - 30))
                                              for w in (self.pb_title, self.pb_text)])
         self.problem_pack = dict(side="bottom", fill="x")
@@ -1675,30 +1934,30 @@ class IDE:
 
         inp = tk.Frame(right, bg=C["chrome"], padx=10, pady=8)
         inp.pack(side="bottom", fill="x")
-        tk.Label(inp, text="Input \u25B8", bg=C["chrome"], fg="#7ee0f5", font=self.ui_font).pack(side="left", padx=(0, 8))
-        self.entry = tk.Entry(inp, bg=C["bg"], fg="#e6e6e6", insertbackground="#fff", relief="flat",
-                              highlightthickness=1, highlightbackground="#333", highlightcolor=C["accent"], font=self.font)
+        tk.Label(inp, text="Input \u25B8", bg=C["chrome"], fg=C["cyan"], font=self.ui_font).pack(side="left", padx=(0, 8))
+        self.entry = tk.Entry(inp, bg=C["bg"], fg=C["outfg"], insertbackground=C["caret_col"], relief="flat",
+                              highlightthickness=1, highlightbackground=C["btn_act"], highlightcolor=C["accent"], font=self.font)
         self.entry.pack(side="left", fill="x", expand=True, ipady=4)
         self.entry.bind("<Return>", self.send_input)
         self.entry.bind("<Control-d>", self.close_stdin)
 
         ovs = ttk.Scrollbar(right, orient="vertical", style="Dark.Vertical.TScrollbar")
         ovs.pack(side="right", fill="y")
-        self.out = tk.Text(right, wrap="char", state="disabled", font=self.font, bg=C["term"], fg="#e6e6e6",
+        self.out = tk.Text(right, wrap="char", state="disabled", font=self.font, bg=C["term"], fg=C["outfg"],
                            bd=0, highlightthickness=0, padx=12, pady=8, selectbackground=C["sel"],
                            yscrollcommand=ovs.set, cursor="arrow")
         ovs.config(command=self.out.yview)
         self.out.pack(side="left", fill="both", expand=True)
         o = self.out
-        o.tag_configure("err", foreground="#f48771")
-        o.tag_configure("caret", foreground="#ff6b6b")
-        o.tag_configure("name", foreground="#ff8b8b", font=self.font_bold())
-        o.tag_configure("in", foreground="#7ee0f5")
-        o.tag_configure("cmd", foreground="#7d8590")
-        o.tag_configure("meta", foreground="#7d8590")
-        o.tag_configure("bad", foreground="#d88a8a")
-        o.tag_configure("good", foreground="#6fbf8a")
-        o.tag_configure("link", underline=True, foreground="#ffb4a3")
+        o.tag_configure("err", foreground=C["o_err"])
+        o.tag_configure("caret", foreground=C["o_caret"])
+        o.tag_configure("name", foreground=C["red2"], font=self.font_bold())
+        o.tag_configure("in", foreground=C["cyan"])
+        o.tag_configure("cmd", foreground=C["o_meta"])
+        o.tag_configure("meta", foreground=C["o_meta"])
+        o.tag_configure("bad", foreground=C["o_bad"])
+        o.tag_configure("good", foreground=C["o_good"])
+        o.tag_configure("link", underline=True, foreground=C["o_link"])
         o.tag_bind("link", "<Button-1>", self.on_link)
         o.tag_bind("link", "<Enter>", lambda e: o.config(cursor="hand2"))
         o.tag_bind("link", "<Leave>", lambda e: o.config(cursor="arrow"))
@@ -1706,7 +1965,7 @@ class IDE:
         self.refresh_buttons()
 
     def build_step_panel(self, right):
-        SB = "#14202e"
+        SB = C["step_bg"]
         f = self.ui_font
         bold = tkfont.Font(family=f.actual("family"), size=10, weight="bold")
         sf = tk.Frame(right, bg=SB)
@@ -1714,11 +1973,11 @@ class IDE:
 
         def sbtn(parent, text, cmd):
             return tk.Button(parent, text=text, command=cmd, bd=0, relief="flat", padx=10, pady=3,
-                             bg="#26384d", fg="#fff", activebackground="#34506f", activeforeground="#fff",
+                             bg=C["step_btn"], fg=C["step_btn_fg"], activebackground=C["step_btn_act"], activeforeground=C["step_btn_fg"],
                              cursor="hand2", font=f)
         r1 = tk.Frame(sf, bg=SB)
         r1.pack(fill="x", padx=10, pady=(8, 2))
-        self.step_lbl = tk.Label(r1, text="", bg=SB, fg="#ffd166", font=bold)
+        self.step_lbl = tk.Label(r1, text="", bg=SB, fg=C["amber"], font=bold)
         self.step_lbl.pack(side="left")
         sbtn(r1, "Exit \u2715", self.exit_step).pack(side="right")
         self.play_btn = sbtn(r1, "\u25B6 Play", self.toggle_play)
@@ -1726,21 +1985,21 @@ class IDE:
         sbtn(r1, "Next \u25B8", lambda: self.step_by(1)).pack(side="right", padx=(0, 6))
         sbtn(r1, "\u25C2 Back", lambda: self.step_by(-1)).pack(side="right", padx=(0, 6))
         self.step_scale = tk.Scale(sf, from_=1, to=2, orient="horizontal", showvalue=0, bd=0, highlightthickness=0,
-                                   bg=SB, troughcolor="#0c141d", activebackground="#ffd166", sliderrelief="flat",
+                                   bg=SB, troughcolor=C["step_in"], activebackground=C["amber"], sliderrelief="flat",
                                    command=self._on_scale)
         self.step_scale.pack(fill="x", padx=10)
-        self.step_info = tk.Label(sf, text="", bg=SB, fg="#c9d4e0", font=f, anchor="w", justify="left", wraplength=400)
+        self.step_info = tk.Label(sf, text="", bg=SB, fg=C["step_fg"], font=f, anchor="w", justify="left", wraplength=400)
         self.step_info.pack(fill="x", padx=10, pady=(2, 4))
         sf.bind("<Configure>", lambda e: self.step_info.config(wraplength=max(150, e.width - 24)))
-        self.vars_txt = tk.Text(sf, height=10, wrap="word", state="disabled", bg="#0c141d", fg="#d4d4d4", bd=0,
+        self.vars_txt = tk.Text(sf, height=10, wrap="word", state="disabled", bg=C["step_in"], fg=C["vars_fg"], bd=0,
                                 highlightthickness=0, padx=10, pady=6, font=self.font, cursor="arrow")
         self.vars_txt.pack(fill="x", padx=10, pady=(0, 8))
         v = self.vars_txt
-        v.tag_configure("h", foreground="#8fa3b8", font=bold)
+        v.tag_configure("h", foreground=C["vars_h"], font=bold)
         v.tag_configure("n", foreground=SYN["v"])
         v.tag_configure("v", foreground=SYN["s"])
-        v.tag_configure("chg", background="#4b3a00", foreground="#ffd166")
-        v.tag_configure("dim", foreground="#6f7f90")
+        v.tag_configure("chg", background=C["chg_bg"], foreground=C["amber"])
+        v.tag_configure("dim", foreground=C["vars_dim"])
 
     def font_bold(self):
         f = self.font.copy()
@@ -1765,6 +2024,8 @@ class IDE:
         both("<Control-Return>", self.run)
         both("<Shift-F5>", self.stop)
         both("<F8>", self.start_step)
+        both("<Control-r>", self.open_symbols)
+        both("<F12>", self.goto_definition)
         both("<Control-f>", self.open_find)
         both("<Control-h>", lambda: self.open_find(True))
         both("<Control-P>", self.open_palette)
@@ -1803,14 +2064,15 @@ class IDE:
         t.bind("<ButtonRelease-1>", lambda e: self.update_cursor())
         t.bind("<Configure>", lambda e: self.redraw_lnums())
         t.bind("<Control-slash>", self.toggle_comment)
+        t.bind("<Control-Button-1>", self.on_ctrl_click)
         t.bind("<Control-MouseWheel>", lambda e: (self.zoom(1 if e.delta > 0 else -1), "break")[1])
         for seq, fn in self._both:
             t.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
 
     def make_text(self):
         t = tk.Text(self.body, wrap="none", undo=True, maxundo=-1, autoseparators=True, font=self.font,
-                    bg=C["bg"], fg=C["text"], insertbackground="#ffffff", selectbackground=C["sel"],
-                    selectforeground="#ffffff", inactiveselectbackground="#3a3d41", bd=0, highlightthickness=0,
+                    bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], selectbackground=C["sel"],
+                    selectforeground=C["sel_fg"], inactiveselectbackground=C["inactive_sel"], bd=0, highlightthickness=0,
                     padx=8, pady=4, tabs=(self.font.measure(" " * 4),))
 
         def ysc(a, b):
@@ -1822,15 +2084,15 @@ class IDE:
             if self.doc.text is t:
                 self.hs.set(a, b)
         t.config(yscrollcommand=ysc, xscrollcommand=xsc)
-        t.tag_configure("curline", background="#20242c")
-        t.tag_configure("errline", background="#2c1a1a")
-        t.tag_configure("stepline", background="#26405f")
-        t.tag_configure("findmatch", background="#4d4420")
-        t.tag_configure("bmatch", background="#3b4a66")
+        t.tag_configure("curline", background=C["curline"])
+        t.tag_configure("errline", background=C["errline"])
+        t.tag_configure("stepline", background=C["stepline"])
+        t.tag_configure("findmatch", background=C["findmatch"])
+        t.tag_configure("bmatch", background=C["bmatch"])
         for k, col in SYN.items():
             t.tag_configure("syn_" + k, foreground=col)
         t.tag_configure("syn_c", foreground=SYN["c"])
-        t.tag_configure("errrange", background="#6a2222", underline=True)
+        t.tag_configure("errrange", background=C["errrange"], underline=True)
         t.tag_raise("sel")
         if self._keys_ready:
             self.bind_text(t)
@@ -1953,6 +2215,7 @@ class IDE:
 
     def zoom(self, d):
         self.font.configure(size=min(32, max(8, self.font.cget("size") + d)))
+        self.sigfont.configure(size=self.font.cget("size"))
         self.apply_font()
         self.redraw_lnums()
 
@@ -1960,6 +2223,7 @@ class IDE:
         if self._ac_on:
             self.ac_accept()
             return "break"
+        self.sig_hide()
         t = self.text
         if t.tag_ranges("sel"):
             t.delete("sel.first", "sel.last")
@@ -2060,13 +2324,13 @@ class IDE:
         self.find_bar = fb
 
         def ent(w):
-            return tk.Entry(fb, width=w, bg=C["bg"], fg=C["text"], insertbackground="#fff", relief="flat",
+            return tk.Entry(fb, width=w, bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], relief="flat",
                             highlightthickness=1, highlightbackground=C["line"], highlightcolor=C["accent"],
                             font=self.font)
 
         def fbtn(text, cmd):
-            b = tk.Button(fb, text=text, command=cmd, bd=0, relief="flat", padx=9, pady=2, bg="#303642",
-                          fg=C["text"], activebackground="#3b4252", activeforeground="#fff", cursor="hand2", font=f)
+            b = tk.Button(fb, text=text, command=cmd, bd=0, relief="flat", padx=9, pady=2, bg=C["btn"],
+                          fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2", font=f)
             return b
         tk.Label(fb, text="Find", bg=FB, fg=C["dim"], font=f).pack(side="left", padx=(12, 4), pady=7)
         self.find_e = ent(18)
@@ -2220,6 +2484,14 @@ class IDE:
                              selectforeground="#fff", activestyle="none", bd=0, highlightthickness=1,
                              highlightbackground=C["line"], font=self.font, exportselection=False, takefocus=0)
         self.ac.bind("<ButtonRelease-1>", lambda e: (self.ac_accept(), "break")[1])
+        self.sigfont = self.font.copy()
+        self.sigfont.configure(weight="bold")
+        self.sig = tk.Text(self.body.master, height=1, wrap="none", bd=0, highlightthickness=1,
+                           highlightbackground=C["accent"], bg=C["panel"], fg=C["text"], font=self.font,
+                           padx=8, pady=2, cursor="arrow", takefocus=0)
+        self.sig.tag_configure("act", font=self.sigfont, foreground=C["accent"])
+        self.sig.tag_configure("dim", foreground=C["dim"])
+        self.sig.config(state="disabled")
 
     def ac_candidates(self):
         t = self.text
@@ -2250,14 +2522,58 @@ class IDE:
         if ks in ("Up", "Down", "Return", "Tab", "ISO_Left_Tab", "Escape", "Shift_L", "Shift_R", "Control_L",
                   "Control_R", "Alt_L", "Alt_R", "Caps_Lock"):
             return
-        if (e.state & 0x4) or ks in ("Left", "Right", "Home", "End", "Prior", "Next") or self.stepping:
+        if (e.state & 0x4) or self.stepping:
             self.ac_hide()
+            return
+        if ks in ("Left", "Right", "Home", "End", "Prior", "Next"):
+            self.ac_hide()
+            if ks in ("Left", "Right"):
+                self.update_sig()
             return
         res = self.ac_candidates()
         if not res:
             self.ac_hide()
+            self.update_sig()
             return
+        self.sig_hide()
         self.ac_show(*res)
+
+    def update_sig(self):
+        t = self.text
+        ctx = call_context(t.get("insert-3000c", "insert"))
+        res = signature_for(ctx[0], self.get_src()) if ctx else None
+        bb = t.bbox("insert")
+        if not res or not bb:
+            self.sig_hide()
+            return
+        callee, params = res
+        act = active_param(params, ctx[1])
+        sg = self.sig
+        sg.config(state="normal")
+        sg.delete("1.0", "end")
+        sg.insert("end", callee + "(", "dim")
+        for i, ptxt in enumerate(params):
+            if i:
+                sg.insert("end", ", ", "dim")
+            if i == act:
+                sg.insert("end", ptxt, "act")
+            else:
+                sg.insert("end", ptxt)
+        sg.insert("end", ")", "dim")
+        sg.config(state="disabled", width=min(110, len(sg.get("1.0", "end-1c")) + 2))
+        x, y, w, h = bb
+        sg.update_idletasks()
+        y2 = y - sg.winfo_reqheight() - 4
+        if y2 < 0:
+            y2 = y + h + 4
+        sg.place(in_=t, x=max(0, x - 8), y=y2)
+        sg.lift()
+        self._sig_on = True
+
+    def sig_hide(self):
+        if self._sig_on:
+            self.sig.place_forget()
+            self._sig_on = False
 
     def ac_show(self, pre, cands):
         ac, t = self.ac, self.text
@@ -2286,6 +2602,7 @@ class IDE:
         if self._ac_on:
             self.ac.place_forget()
             self._ac_on = False
+        self.sig_hide()
 
     def ac_nav(self, d):
         if not self._ac_on:
@@ -2312,12 +2629,12 @@ class IDE:
         t.focus_set()
 
     def on_text_escape(self, e):
-        if self._ac_on:
+        if self._ac_on or self._sig_on:
             self.ac_hide()
             return "break"
         return None
 
-    def open_palette(self):
+    def open_palette(self, items=None):
         r = self.root
         cmds = [("Run", "F5", self.run), ("Stop", "Shift+F5", self.stop),
                 ("Step through", "F8", self.start_step), ("Save", "Ctrl+S", self.save),
@@ -2326,8 +2643,13 @@ class IDE:
                 ("Find and replace", "Ctrl+H", lambda: self.open_find(True)),
                 ("Toggle comment", "Ctrl+/", self.toggle_comment),
                 ("Zoom in", "Ctrl++", lambda: self.zoom(1)), ("Zoom out", "Ctrl+-", lambda: self.zoom(-1)),
-                ("Clear output", "", self.clear_out)]
+                ("Clear output", "", self.clear_out), ("Go to symbol", "Ctrl+R", self.open_symbols),
+                ("Go to definition", "F12", self.goto_definition), ("Fix all problems", "", self.fix_all),
+                ("Switch light / dark theme", "", self.toggle_theme),
+                ("Command-line arguments\u2026", "", self.set_args), ("Welcome guide", "", self.show_guide)]
         cmds += [("Example: " + n, "", lambda c=c: self.load_example(c)) for n, c in EXAMPLES]
+        if items is not None:
+            cmds = items
         win = tk.Toplevel(r)
         win.overrideredirect(True)
         win.configure(bg=C["accent"])
@@ -2335,7 +2657,7 @@ class IDE:
         win.geometry(f"{w}x320+{r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2)}+{r.winfo_rooty() + 70}")
         inner = tk.Frame(win, bg=C["panel"])
         inner.pack(fill="both", expand=True, padx=1, pady=1)
-        ent = tk.Entry(inner, bg=C["bg"], fg=C["text"], insertbackground="#fff", relief="flat", font=self.font,
+        ent = tk.Entry(inner, bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], relief="flat", font=self.font,
                        highlightthickness=0)
         ent.pack(fill="x", padx=10, pady=10, ipady=6)
         lb = tk.Listbox(inner, bg=C["panel"], fg=C["text"], selectbackground=C["accent"], selectforeground="#fff",
@@ -2521,10 +2843,15 @@ class IDE:
         self.pb_text.config(text=f"Why: {why}\nHow to fix: {how}")
         fx = self.fix_for(d)
         self.pb_fix.pack_forget()
+        self.pb_all.pack_forget()
         self.pb_next.pack_forget()
         if fx:
             self.pb_fix.config(text="\u2713  Fix: " + fx["desc"])
             self.pb_fix.pack(side="left", padx=(0, 8))
+        nfix = merge_fixes(self.fixes_for(ds))[0]
+        if nfix > 1:
+            self.pb_all.config(text=f"Fix all ({nfix})")
+            self.pb_all.pack(side="left", padx=(0, 8))
         if len(ds) > 1:
             self.pb_next.config(text=f"Next problem \u25B8   ({len(ds)} found)")
             self.pb_next.pack(side="left")
@@ -2547,12 +2874,32 @@ class IDE:
                 self._fx_cache.clear()
             self._fx_cache[key] = make_fix(src, d)
         fx = self._fx_cache[key]
-        return fx if fx and fx["edits"] else None
+        return fx if fx and (fx["edits"] or fx.get("pip")) else None
+
+    def fixes_for(self, ds):
+        out = []
+        for d in ds:
+            fx = self.fix_for(d)
+            if fx and fx["edits"]:
+                out.append(fx)
+        return out
+
+    def fix_all(self):
+        n, edits = merge_fixes(self.fixes_for(self.all_diags()))
+        old = self.get_src()
+        new = apply_edits(old, edits) if edits else old
+        if new == old:
+            self.root.bell()
+            return
+        self.replace_buffer(old, new)
 
     def apply_fix(self):
         fx = self.fix_for(self._cur_diag)
         if not fx:
             self.root.bell()
+            return
+        if fx.get("pip"):
+            self.pip_install(fx["pip"])
             return
         old = self.get_src()
         new = apply_edits(old, fx["edits"])
@@ -2636,13 +2983,13 @@ class IDE:
                 break
             y = info[1]
             n = int(i.split(".")[0])
-            color = "#ff8b8b" if n in errlines else ("#c6c6c6" if n == cur else C["gutter"])
+            color = C["red2"] if n in errlines else (C["gutter_cur"] if n == cur else C["gutter"])
             c.create_text(50, y + 1, anchor="ne", text=str(n), fill=color, font=self.font)
             r = info[3] // 2 + y
             if n in errlines:
                 c.create_oval(10, r - 4, 18, r + 4, fill=C["err"], outline="")
             if self.stepping and n == self.step_line:
-                c.create_polygon(6, r - 6, 6, r + 6, 17, r, fill="#ffd166", outline="")
+                c.create_polygon(6, r - 6, 6, r + 6, 17, r, fill=C["amber"], outline="")
             prev = i
             i = t.index(f"{i}+1line")
 
@@ -2687,7 +3034,7 @@ class IDE:
         for p in ps:
             self.open_path(p)
 
-    def open_path(self, p):
+    def open_path(self, p, remember=True):
         p = os.path.abspath(p)
         for d in self.docs:
             if d.path and os.path.normcase(d.path) == os.path.normcase(p):
@@ -2698,12 +3045,16 @@ class IDE:
                 s = f.read()
         except (OSError, UnicodeDecodeError) as ex:
             messagebox.showerror(APP, f"Could not open file:\n{ex}")
+            self.recent = [x for x in self.recent if os.path.normcase(x) != os.path.normcase(p)]
+            self.refresh_recent()
             return
         s = s.replace("\r\n", "\n")
         if self.is_pristine(self.doc):
             self.set_text(s, p)
         else:
             self.new_doc(s, p)
+        if remember:
+            self.add_recent(p)
 
     def save(self):
         if not self.path:
@@ -2729,6 +3080,7 @@ class IDE:
             return False
         self.dirty = False
         self.update_title()
+        self.add_recent(p)
         return True
 
     def detect_version(self):
@@ -2891,11 +3243,11 @@ class IDE:
             info = f"Next line to run: {s['line']}"
         if len(s["stack"]) > 1:
             info += "\nCall stack:  " + "  \u203A  ".join(x[0] for x in s["stack"])
-        color = "#c9d4e0"
+        color = C["step_fg"]
         if i == n - 1 and tr["error"]:
             e = tr["error"]
             info += f"\n\u2715 The program stopped here:  {e['name']}: {e['msg']}"
-            color = "#ff9d9d"
+            color = C["pb_title"]
         elif i == n - 1 and tr["truncated"]:
             info += "\nRecording stopped after 3000 steps (a long loop), so this is not the end of the program."
         self.step_info.config(text=info, fg=color)
@@ -3028,8 +3380,8 @@ class IDE:
                         activebackground=C["run_hi"], activeforeground="#fff", cursor="hand2",
                         font=(fam, 10, "bold"))
         nxt.pack(side="right", padx=(6, 18), pady=10)
-        back = tk.Button(foot, text="Back", bd=0, relief="flat", padx=14, pady=5, bg="#303642", fg=C["text"],
-                         activebackground="#3b4252", activeforeground="#fff", cursor="hand2", font=(fam, 10))
+        back = tk.Button(foot, text="Back", bd=0, relief="flat", padx=14, pady=5, bg=C["btn"], fg=C["text"],
+                         activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2", font=(fam, 10))
         back.pack(side="right", pady=10)
         st = {"i": page}
 
@@ -3164,10 +3516,196 @@ class IDE:
                 messagebox.showerror(APP, f"Could not start the installer:\n{ex}")
                 self.upd_btn.config(state="normal", text=f"\u2191  Update to {self.update_info['tag']}")
                 return
+            self.save_session()
             self.stop()
             self.root.after(500, self.root.destroy)
         else:
             self.upd_btn.config(text=f"Downloading\u2026 {st['pct']}%")
+
+    def refresh_recent(self):
+        m = self.recent_menu
+        m.delete(0, "end")
+        if not self.recent:
+            m.add_command(label="(none yet)", state="disabled")
+            return
+        for pth in self.recent:
+            m.add_command(label=f"{os.path.basename(pth)}      {os.path.dirname(pth)}",
+                          command=lambda pth=pth: self.open_path(pth))
+        m.add_separator()
+        m.add_command(label="Clear list", command=self.clear_recent)
+
+    def add_recent(self, p):
+        p = os.path.abspath(p)
+        self.recent = [x for x in self.recent if os.path.normcase(x) != os.path.normcase(p)]
+        self.recent.insert(0, p)
+        del self.recent[10:]
+        self.settings["recent"] = self.recent
+        save_settings(self.settings)
+        self.refresh_recent()
+
+    def clear_recent(self):
+        self.recent = []
+        self.settings["recent"] = []
+        save_settings(self.settings)
+        self.refresh_recent()
+
+    def save_session(self):
+        files, active = [], 0
+        for d in self.docs:
+            if d.path:
+                if d is self.doc:
+                    active = len(files)
+                files.append([d.path, int(d.text.index("insert").split(".")[0])])
+        self.settings["session"] = {"files": files, "active": active}
+        save_settings(self.settings)
+
+    def restore_session(self):
+        sess = self.settings.get("session")
+        if not isinstance(sess, dict):
+            return False
+        opened = []
+        for item in sess.get("files", []):
+            try:
+                pth, line = item[0], int(item[1])
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+            if isinstance(pth, str) and os.path.isfile(pth):
+                self.open_path(pth, remember=False)
+                self.doc.text.mark_set("insert", f"{max(line, 1)}.0")
+                self.doc.text.see("insert")
+                opened.append(self.doc)
+        if not opened:
+            return False
+        try:
+            self.switch_to(opened[min(max(int(sess.get("active", 0)), 0), len(opened) - 1)])
+        except (TypeError, ValueError):
+            pass
+        self.update_cursor()
+        return True
+
+    def show_whats_new(self):
+        messagebox.showinfo(f"What's new in PyIDE {APP_VERSION}", WHATS_NEW[APP_VERSION])
+
+    def toggle_theme(self):
+        new = "dark" if self.settings.get("theme", "dark") == "light" else "light"
+        if not messagebox.askokcancel(APP, f"PyIDE restarts to switch to the {new} theme. "
+                                           "Your open files come back.\n\nContinue?"):
+            return
+        if not self.maybe_save_all():
+            return
+        self.settings["theme"] = new
+        self.save_session()
+        self.stop()
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+        cmd = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(sys.argv[0])]
+        try:
+            subprocess.Popen(cmd, env=env, close_fds=True)
+        except OSError as ex:
+            messagebox.showerror(APP, f"Could not restart PyIDE:\n{ex}")
+            return
+        if self.tmpdir:
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
+        self.root.after(200, self.root.destroy)
+
+    def open_symbols(self):
+        items = [("    " * (ind // 4) + f"{kind} {name}", f"line {line}", lambda ln=line: self.goto_line(ln))
+                 for kind, name, line, ind in symbols(self.get_src())]
+        if not items:
+            self.st_problem.config(text="No functions or classes in this file")
+            return
+        self.open_palette(items)
+
+    def goto_definition(self):
+        t = self.text
+        word = t.get("insert wordstart", "insert wordend").strip()
+        if not re.fullmatch(r"[A-Za-z_]\w*", word):
+            word = t.get("insert-1c wordstart", "insert-1c wordend").strip()
+        if not re.fullmatch(r"[A-Za-z_]\w*", word):
+            self.root.bell()
+            return
+        for d in [self.doc] + [x for x in self.docs if x is not self.doc]:
+            src = d.text.get("1.0", "end-1c")
+            hit = next(((ln, 1 + ind) for kind, name, ln, ind in symbols(src) if name == word), None)
+            if not hit:
+                m = re.search(r"(?m)^%s\s*=(?!=)" % re.escape(word), src)
+                hit = (src.count("\n", 0, m.start()) + 1, 1) if m else None
+            if hit:
+                if d is not self.doc:
+                    self.switch_to(d)
+                self.goto_line(*hit)
+                return
+        self.st_problem.config(text=f"No definition of '{word}' found in the open files")
+
+    def on_ctrl_click(self, e):
+        self.text.mark_set("insert", f"@{e.x},{e.y}")
+        self.goto_definition()
+        return "break"
+
+    def set_args(self):
+        ans = simpledialog.askstring(APP, "Command-line arguments for this file (example: data.txt --fast):",
+                                     initialvalue=self.doc.args, parent=self.root)
+        if ans is not None:
+            self.doc.args = ans.strip()
+
+    def run_args(self):
+        a = self.doc.args.strip()
+        if not a:
+            return []
+        try:
+            parts = shlex.split(a, posix=(os.name != "nt"))
+        except ValueError:
+            messagebox.showerror(APP, "The command-line arguments have a quote that is never closed.")
+            return None
+        return [x[1:-1] if len(x) >= 2 and x[0] == x[-1] and x[0] in "\"'" else x for x in parts]
+
+    def pip_install(self, pkg):
+        if self.proc is not None and self.proc.poll() is None:
+            self.root.bell()
+            return
+        if self._det.is_alive():
+            self._det.join()
+        if not self.py:
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            return
+        if self.py_version.endswith("(bundled)"):
+            messagebox.showinfo(APP, "PyIDE is using its built-in Python, which cannot install packages.\n\n"
+                                     "Install Python from python.org (tick \"Add python.exe to PATH\"), "
+                                     "then restart PyIDE.")
+            return
+        if not messagebox.askokcancel(APP, f"Install \"{pkg}\" from PyPI with pip?\n\n"
+                                           "Only continue if you trust this package name."):
+            return
+        self.exit_step()
+        self.clear_out()
+        self.rid += 1
+        rid = self.rid
+        self.out_write("cmd", f"$ python -m pip install {pkg}\n")
+        try:
+            p = subprocess.Popen([self.py, "-m", "pip", "install", pkg], env=self.child_env(),
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except OSError as ex:
+            self.out_write("err", f"Could not start pip: {ex}\n")
+            return
+        self.proc = p
+        self.t0 = time.time()
+        a = threading.Thread(target=pump, args=(p.stdout, "out", self.q, rid), daemon=True)
+        a.start()
+
+        def waiter():
+            a.join()
+            self.q.put((rid, "pipdone", (p.wait(), pkg)))
+        threading.Thread(target=waiter, daemon=True).start()
+        self.refresh_buttons()
+
+    def pip_done(self, code, pkg):
+        self.proc = None
+        self.refresh_buttons()
+        if code == 0:
+            self.out_write("meta good", f"\nInstalled {pkg}. Running your program again...\n")
+            self.root.after(400, self.run)
+        else:
+            self.out_write("meta bad", f"\npip failed (exit code {code}). Check the package name and your internet connection.\n")
 
     def refresh_buttons(self):
         running = self.proc is not None and self.proc.poll() is None
@@ -3181,6 +3719,9 @@ class IDE:
         if self._tracing:
             return
         self.exit_step()
+        args = self.run_args()
+        if args is None:
+            return
         if self._det.is_alive():
             self._det.join()
         if not self.py:
@@ -3207,9 +3748,9 @@ class IDE:
         rid = self.rid
         env = self.child_env()
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self.out_write("cmd", f"$ python {name}\n")
+        self.out_write("cmd", f"$ python {name}{' ' + self.doc.args.strip() if self.doc.args.strip() else ''}\n")
         try:
-            self.proc = subprocess.Popen([self.py, "-u", name], cwd=folder, env=env, creationflags=flags,
+            self.proc = subprocess.Popen([self.py, "-u", name] + args, cwd=folder, env=env, creationflags=flags,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as ex:
             self.out_write("err", f"Could not start Python: {ex}\n")
@@ -3276,6 +3817,8 @@ class IDE:
                     continue
                 if kind == "trace":
                     self.got_trace(payload)
+                elif kind == "pipdone":
+                    self.pip_done(*payload)
                 elif kind == "done":
                     self.finish(payload)
                 else:
@@ -3388,6 +3931,7 @@ class IDE:
     def quit(self):
         if not self.maybe_save_all():
             return
+        self.save_session()
         self.stop()
         if self.tmpdir:
             shutil.rmtree(self.tmpdir, ignore_errors=True)

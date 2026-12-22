@@ -12,6 +12,16 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
+## What is new in 1.2.0
+
+- **Install missing packages in one click.** A `ModuleNotFoundError` shows an install button (asks first, then runs pip and re-runs your program).
+- **Your session comes back.** Open files and cursor positions are restored. File > Open Recent lists your last files.
+- **Parameter hints** while you type a function call, for built-ins, standard modules and your own functions.
+- **Light and dark themes** (View menu; PyIDE restarts and your files come back).
+- **Go to symbol** (Ctrl+R) and **go to definition** (F12 or Ctrl+click), across all open files.
+- **Fix all** repairs every fixable problem in one click.
+- **Command-line arguments** for your program (Run menu).
+
 ## First launch and updates
 
 - The first time PyIDE starts after installing, a short welcome guide opens (Help > Welcome guide shows it again).
@@ -87,12 +97,6 @@ python pyide.py path/to/script.py
 
 Programs that call `input()` read from the **Input** box under the output. Press
 Ctrl+D in that box to end the input.
-
-## Build the installer on your own PC (Windows)
-
-Install Python 3.8+ and [Inno Setup 6](https://jrsoftware.org/isdl.php), then double-click
-`build_windows.bat` (or run `build_windows.bat 1.0.1` to set the version). The installer
-appears in `installer\Output\`. Without Inno Setup it still builds `dist\PyIDE\PyIDE.exe`.
 
 ## Publishing a new version (maintainers)
 
