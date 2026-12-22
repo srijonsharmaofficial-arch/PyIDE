@@ -2,7 +2,7 @@
 ; Compiling by hand uses the version below. the GitHub workflow passes its own:
 ;   iscc /DAppVersion=1.0.0 installer\pyide.iss
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.3.0"
 #endif
 ; The Python that the installer offers to download when none is found on the computer.
 #ifndef PyVersion
