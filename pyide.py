@@ -1,0 +1,3428 @@
+import ast
+import bisect
+import builtins
+import codecs
+import collections
+import difflib
+import inspect
+import keyword
+import operator
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import urllib.request
+import warnings
+import webbrowser
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk, simpledialog
+from tkinter import font as tkfont
+
+import datetime, functools, itertools, json, math, random, statistics, string
+
+APP = "PyIDE"
+APP_VERSION = "1.1.0"
+GITHUB_REPO = ""
+
+C = dict(
+    bg="#181a20", chrome="#1e2128", panel="#262a33", line="#2c313b", term="#13151a",
+    text="#d7dce5", dim="#7f8896", accent="#6ea8ff", run="#2fa968", run_hi="#3dc57c",
+    err="#ff6b6b", gutter="#4e5666", sel="#2f4f7f", status="#1e2128",
+)
+SYN = dict(
+    k="#c678dd", k2="#56b6c2", s="#98c379", n="#d19a66", c="#5c6370", f="#61afef",
+    t="#e5c07b", d="#e5c07b", v="#7fbfdc", sf="#56b6c2",
+)
+
+LOGO_128 = (
+    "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"
+)
+LOGO_28 = (
+    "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"
+)
+
+KW1 = set("as assert async await break continue del elif else except finally for from global "
+          "if import nonlocal pass raise return try while with yield".split())
+KW2 = set("def class lambda and or not is in True False None".split())
+BUILTIN_T = set("int str float list dict set tuple bool bytes bytearray object type range "
+                "frozenset complex slice memoryview property".split())
+BUILTIN_F = set("print input len sum min max abs sorted enumerate zip map filter open isinstance "
+                "issubclass round any all reversed iter next repr format hash id hex oct bin ord "
+                "chr divmod pow vars dir getattr setattr hasattr delattr callable eval exec compile "
+                "globals locals super staticmethod classmethod".split())
+TOKEN = re.compile(
+    r"(#[^\n]*)"
+    r"|([rRbBfFuU]{0,2}(?:\"{3}[\s\S]*?(?:\"{3}|\Z)|'{3}[\s\S]*?(?:'{3}|\Z)"
+    r"|\"(?:\\.|[^\"\\\n])*(?:\"|(?=\n)|\Z)|'(?:\\.|[^'\\\n])*(?:'|(?=\n)|\Z)))"
+    r"|(\b0[xXoObB][\da-fA-F_]+\b|\b\d[\d_]*(?:\.\d*)?(?:[eE][+-]?\d+)?\b)"
+    r"|(@[A-Za-z_][\w.]*)"
+    r"|(\b[A-Za-z_]\w*\b)"
+)
+
+
+def tokenize(src):
+    for m in TOKEN.finditer(src):
+        t = m.group(0)
+        if m.group(1):
+            tag = "c"
+        elif m.group(2):
+            tag = "s"
+        elif m.group(3):
+            tag = "n"
+        elif m.group(4):
+            tag = "d"
+        elif t in KW1:
+            tag = "k"
+        elif t in KW2:
+            tag = "k2"
+        else:
+            before = src[max(0, m.start() - 10):m.start()]
+            if re.search(r"\bdef\s+$", before):
+                tag = "f"
+            elif re.search(r"\bclass\s+$", before):
+                tag = "t"
+            elif t in ("self", "cls"):
+                tag = "sf"
+            elif t in BUILTIN_T or re.search(r"(Error|Exception|Warning)$", t):
+                tag = "t"
+            elif src[m.end():m.end() + 1] == "(" or t in BUILTIN_F:
+                tag = "f"
+            else:
+                tag = "v"
+        yield tag, m.start(), m.end()
+
+
+def check_syntax(src):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            compile(src, "main.py", "exec")
+        except SyntaxError as e:
+            ln = e.lineno or 1
+            col = e.offset or 1
+            return dict(name=type(e).__name__, msg=e.msg or "invalid syntax", line=ln, col=col,
+                        end_line=getattr(e, "end_lineno", None) or ln,
+                        end_col=getattr(e, "end_offset", None) or col + 1)
+        except (ValueError, MemoryError, RecursionError):
+            return None
+    return None
+
+
+SAFE_MODULES = {m.__name__: m for m in (math, random, string, time, json, re, datetime, collections, itertools,
+                                        functools, statistics, operator)}
+SAMPLES = {"int": 3, "float": 2.5, "str": "ab", "bool": True, "NoneType": None, "list": [], "tuple": (),
+           "dict": {}, "set": set(), "bytes": b"ab"}
+BINOPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+          ast.FloorDiv: operator.floordiv, ast.Pow: operator.pow, ast.Mod: operator.mod}
+CMPOPS = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
+RETURNS = {"input": "str", "str": "str", "repr": "str", "chr": "str", "bin": "str", "hex": "str", "oct": "str",
+           "int": "int", "len": "int", "ord": "int", "id": "int", "hash": "int", "float": "float",
+           "bool": "bool", "list": "list", "dict": "dict", "set": "set", "tuple": "tuple"}
+ONE_ARG_BUILTINS = ("len", "abs", "sorted", "sum", "reversed", "any", "all", "enumerate", "list", "tuple",
+                    "set", "iter", "round", "chr", "int", "float")
+BUILTIN_NAMES = set(dir(builtins))
+SPECIAL_NAMES = {"__file__", "__name__", "__doc__", "__builtins__", "__spec__", "__loader__", "__package__",
+                 "__path__", "__class__", "__qualname__", "__module__", "__annotations__", "__dict__",
+                 "exit", "quit", "copyright", "credits", "license", "help", "WindowsError"}
+
+
+class _Params:
+    def __init__(self, pos, posonly, vararg, kwonly, kwarg):
+        self.pos, self.posonly, self.vararg, self.kwonly, self.kwarg = pos, posonly, vararg, kwonly, kwarg
+
+
+def _params_from_ast(fn):
+    a = fn.args
+    pos = [x.arg for x in list(a.posonlyargs) + list(a.args)]
+    nreq = len(pos) - len(a.defaults)
+    return _Params([(n, i < nreq) for i, n in enumerate(pos)], {x.arg for x in a.posonlyargs},
+                   a.vararg is not None, [(x.arg, d is None) for x, d in zip(a.kwonlyargs, a.kw_defaults)],
+                   a.kwarg is not None)
+
+
+def _params_for(obj):
+    if not isinstance(obj, (types.BuiltinFunctionType, types.FunctionType, types.MethodType)):
+        return None
+    try:
+        sig = inspect.signature(obj)
+    except (ValueError, TypeError):
+        return None
+    pos, posonly, vararg, kwonly, kwarg = [], set(), False, [], False
+    for p in sig.parameters.values():
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
+            pos.append((p.name, p.default is p.empty))
+            if p.kind == p.POSITIONAL_ONLY:
+                posonly.add(p.name)
+        elif p.kind == p.VAR_POSITIONAL:
+            vararg = True
+        elif p.kind == p.KEYWORD_ONLY:
+            kwonly.append((p.name, p.default is p.empty))
+        else:
+            kwarg = True
+    return _Params(pos, posonly, vararg, kwonly, kwarg)
+
+
+def _plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def _names_list(names):
+    q = [f"'{n}'" for n in names]
+    if len(q) == 1:
+        return q[0]
+    if len(q) == 2:
+        return f"{q[0]} and {q[1]}"
+    return ", ".join(q[:-1]) + f", and {q[-1]}"
+
+
+def _arity_error(label, P, call, builtin):
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+        return None
+    npos, kws = len(call.args), [k.arg for k in call.keywords]
+    maxpos = len(P.pos)
+    req = sum(1 for _, r in P.pos if r)
+    if npos > maxpos and not P.vararg:
+        if builtin and maxpos == 1 and req == 1 and not P.kwonly and not P.kwarg:
+            return f"{label}() takes exactly one argument ({npos} given)"
+        took = _plural(maxpos, "positional argument") if req == maxpos else f"from {req} to {maxpos} positional arguments"
+        return f"{label}() takes {took} but {npos} {'was' if npos == 1 else 'were'} given"
+    allowed = {n for n, _ in P.pos if n not in P.posonly} | {n for n, _ in P.kwonly}
+    for k in kws:
+        if k not in allowed and not P.kwarg:
+            return f"{label}() got an unexpected keyword argument '{k}'"
+    first = {n for n, _ in P.pos[:npos]}
+    for k in kws:
+        if k in first:
+            return f"{label}() got multiple values for argument '{k}'"
+    filled = first | set(kws)
+    missing = [n for n, r in P.pos if r and n not in filled]
+    if missing:
+        return f"{label}() missing {_plural(len(missing), 'required positional argument')}: {_names_list(missing)}"
+    kwmissing = [n for n, r in P.kwonly if r and n not in filled]
+    if kwmissing:
+        return f"{label}() missing {_plural(len(kwmissing), 'required keyword-only argument')}: {_names_list(kwmissing)}"
+    return None
+
+
+class _Static:
+    def __init__(self, src, tree, modules=True):
+        self.lines = src.split("\n")
+        self.tree = tree
+        self.modules = modules
+        self.out = []
+        self.counts = collections.Counter()
+        self.defs, self.parents, self.bind_scope = {}, {}, {}
+        self.module_alias, self.from_import, self.extra_bound = {}, {}, set()
+        self.dynamic = False
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                self.parents[child] = node
+            self.scan(node)
+        self.bound = set(self.counts) | self.extra_bound
+        self.types = {}
+        assigns = [n for n in ast.walk(tree) if isinstance(n, ast.Assign) and len(n.targets) == 1
+                   and isinstance(n.targets[0], ast.Name) and self.counts[n.targets[0].id] == 1]
+        for _ in range(3):
+            for a in assigns:
+                t = self.etype(a.value)
+                if t and t != "NoneType":
+                    self.types[a.targets[0].id] = t
+
+    SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.Module)
+
+    def scope_of(self, node):
+        p = self.parents.get(node)
+        while p is not None and not isinstance(p, self.SCOPES):
+            p = self.parents.get(p)
+        return p
+
+    def visible(self, bound_scope, use):
+        s, first = self.scope_of(use), True
+        while s is not None:
+            if s is bound_scope:
+                return first or not isinstance(bound_scope, ast.ClassDef)
+            first = False
+            s = self.scope_of(s)
+        return False
+
+    def bind(self, name, node):
+        self.counts[name] += 1
+        self.bind_scope.setdefault(name, self.scope_of(node))
+
+    def scan(self, node):
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                self.bind(node.id, node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            self.bind(node.name, node)
+            if not isinstance(node, ast.ClassDef):
+                self.defs[node.name] = node
+        elif isinstance(node, ast.arg):
+            self.bind(node.arg, node)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                nm = a.asname or a.name.split(".")[0]
+                self.bind(nm, node)
+                if (a.asname is None or "." not in a.name) and a.name.split(".")[0] in SAFE_MODULES and (
+                        a.asname is None or a.name in SAFE_MODULES):
+                    self.module_alias[nm] = a.name.split(".")[0] if a.asname is None else a.name
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == "*":
+                    self.dynamic = True
+                    continue
+                nm = a.asname or a.name
+                self.bind(nm, node)
+                if node.module in SAFE_MODULES and not node.level:
+                    self.from_import[nm] = (node.module, a.name)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name:
+                self.bind(node.name, node)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            self.extra_bound.update(node.names)
+        elif isinstance(node, ast.Call):
+            f = node.func
+            if (isinstance(f, ast.Name) and f.id in ("exec", "globals")) or (
+                    isinstance(f, ast.Attribute) and f.attr == "_convert_"):
+                self.dynamic = True
+        else:
+            kind = type(node).__name__
+            if kind in ("MatchAs", "MatchStar") and getattr(node, "name", None):
+                self.bind(node.name, node)
+            elif kind == "MatchMapping" and getattr(node, "rest", None):
+                self.bind(node.rest, node)
+            elif kind in ("TypeVar", "ParamSpec", "TypeVarTuple") and getattr(node, "name", None):
+                self.bind(node.name, node)
+
+    def builtin_ok(self, name):
+        return self.counts.get(name, 0) == 0 and name in BUILTIN_NAMES and not self.dynamic
+
+    def etype(self, n):
+        if isinstance(n, ast.Constant):
+            nm = type(n.value).__name__
+            return nm if nm in SAMPLES else None
+        if isinstance(n, ast.JoinedStr):
+            return "str"
+        if isinstance(n, (ast.List, ast.ListComp)):
+            return "list"
+        if isinstance(n, ast.Tuple):
+            return "tuple"
+        if isinstance(n, (ast.Dict, ast.DictComp)):
+            return "dict"
+        if isinstance(n, (ast.Set, ast.SetComp)):
+            return "set"
+        if isinstance(n, ast.Name):
+            t = self.types.get(n.id)
+            return t if t and self.visible(self.bind_scope[n.id], n) else None
+        if isinstance(n, ast.BinOp):
+            lt, rt = self.etype(n.left), self.etype(n.right)
+            if lt and rt and type(n.op) in BINOPS:
+                if isinstance(n.op, ast.Mod) and lt in ("str", "bytes"):
+                    return lt
+                try:
+                    return type(BINOPS[type(n.op)](SAMPLES[lt], SAMPLES[rt])).__name__
+                except Exception:
+                    return None
+            return None
+        if isinstance(n, ast.UnaryOp):
+            if isinstance(n.op, ast.Not):
+                return "bool"
+            t = self.etype(n.operand)
+            return t if t in ("int", "float") and isinstance(n.op, (ast.USub, ast.UAdd)) else None
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and self.builtin_ok(n.func.id):
+            return RETURNS.get(n.func.id)
+        return None
+
+    def _col(self, lineno, off):
+        line = self.lines[lineno - 1] if 0 < lineno <= len(self.lines) else ""
+        return len(line.encode("utf-8")[:off].decode("utf-8", "ignore"))
+
+    def in_old_fstring(self, node):
+        if sys.version_info >= (3, 12):
+            return False
+        p = self.parents.get(node)
+        while p is not None:
+            if isinstance(p, ast.JoinedStr):
+                return True
+            p = self.parents.get(p)
+        return False
+
+    def report(self, node, name, msg, attr=None):
+        if not hasattr(node, "lineno") or self.in_old_fstring(node):
+            return
+        l1, l2 = node.lineno, getattr(node, "end_lineno", node.lineno)
+        c1 = self._col(l1, node.col_offset) + 1
+        c2 = self._col(l2, getattr(node, "end_col_offset", node.col_offset + 1)) + 1
+        if attr:
+            l1, c1 = l2, c2 - len(attr)
+        self.out.append(dict(name=name, msg=msg, line=l1, col=c1, end_line=l2, end_col=c2))
+
+    def dym(self, word, pool):
+        m = difflib.get_close_matches(word, [p for p in pool if not p.startswith("__")], 1, 0.75)
+        return f". Did you mean: '{m[0]}'?" if m else ""
+
+    def run(self):
+        for node in ast.walk(self.tree):
+            try:
+                if isinstance(node, ast.Call):
+                    self.check_call(node)
+                elif isinstance(node, ast.BinOp):
+                    self.check_binop(node)
+                elif isinstance(node, ast.Compare):
+                    self.check_compare(node)
+                elif isinstance(node, ast.Attribute):
+                    self.check_attribute(node)
+                elif isinstance(node, ast.Subscript):
+                    self.check_subscript(node)
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                    self.check_iter(node.iter)
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    self.check_name(node)
+            except Exception:
+                continue
+        seen, res = set(), []
+        for d in sorted(self.out, key=lambda d: (d["line"], d["col"])):
+            key = (d["line"], d["col"], d["msg"])
+            if key not in seen:
+                seen.add(key)
+                res.append(d)
+        return res[:50]
+
+    def check_name(self, n):
+        if self.dynamic or n.id in self.bound or n.id in BUILTIN_NAMES or n.id in SPECIAL_NAMES:
+            return
+        self.report(n, "NameError", f"name '{n.id}' is not defined" + self.dym(n.id, self.bound | BUILTIN_NAMES))
+
+    def callee(self, f):
+        if isinstance(f, ast.Name):
+            n, c = f.id, self.counts.get(f.id, 0)
+            if c == 1 and n in self.defs:
+                fn = self.defs[n]
+                if (not fn.decorator_list and not isinstance(self.parents.get(fn), ast.ClassDef)
+                        and self.visible(self.bind_scope[n], f)):
+                    return n, _params_from_ast(fn), False
+            elif c == 1 and n in self.from_import and self.modules and self.visible(self.bind_scope[n], f):
+                mod, attr = self.from_import[n]
+                P = _params_for(getattr(SAFE_MODULES[mod], attr, None))
+                return (f"{mod}.{attr}", P, True) if P else None
+            elif c == 0 and n in BUILTIN_NAMES and not self.dynamic:
+                obj = getattr(builtins, n)
+                if isinstance(obj, types.BuiltinFunctionType):
+                    P = _params_for(obj)
+                    return (n, P, True) if P else None
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and self.modules:
+            alias = f.value.id
+            if (self.counts.get(alias, 0) == 1 and alias in self.module_alias
+                    and self.visible(self.bind_scope[alias], f)):
+                mod = SAFE_MODULES[self.module_alias[alias]]
+                P = _params_for(getattr(mod, f.attr, None))
+                return (f"{mod.__name__}.{f.attr}", P, True) if P else None
+        return None
+
+    def check_call(self, call):
+        f = call.func
+        ft = self.etype(f) if isinstance(f, ast.Name) else None
+        if ft:
+            self.report(f, "TypeError", f"'{ft}' object is not callable")
+            return
+        info = self.callee(f)
+        if info:
+            label, P, builtin = info
+            msg = _arity_error(label, P, call, builtin)
+            if msg:
+                self.report(call, "TypeError", msg)
+                return
+        if isinstance(f, ast.Name) and self.builtin_ok(f.id):
+            plain = not call.keywords and not any(isinstance(a, ast.Starred) for a in call.args)
+            if f.id in ONE_ARG_BUILTINS and plain and len(call.args) == 1:
+                t = self.etype(call.args[0])
+                if t:
+                    try:
+                        getattr(builtins, f.id)(SAMPLES[t])
+                    except TypeError as e:
+                        self.report(call.args[0], "TypeError", str(e))
+                    except Exception:
+                        pass
+            elif f.id == "range" and plain:
+                for a in call.args:
+                    t = self.etype(a)
+                    if t:
+                        try:
+                            range(SAMPLES[t])
+                        except TypeError as e:
+                            self.report(a, "TypeError", str(e))
+                        except Exception:
+                            pass
+
+    def check_binop(self, n):
+        lt, rt = self.etype(n.left), self.etype(n.right)
+        if not (lt and rt and type(n.op) in BINOPS) or (isinstance(n.op, ast.Mod) and lt in ("str", "bytes")):
+            return
+        try:
+            BINOPS[type(n.op)](SAMPLES[lt], SAMPLES[rt])
+        except TypeError as e:
+            self.report(n, "TypeError", str(e))
+        except Exception:
+            pass
+
+    def check_compare(self, n):
+        if len(n.ops) != 1 or type(n.ops[0]) not in CMPOPS:
+            return
+        lt, rt = self.etype(n.left), self.etype(n.comparators[0])
+        if lt and rt:
+            try:
+                CMPOPS[type(n.ops[0])](SAMPLES[lt], SAMPLES[rt])
+            except TypeError as e:
+                self.report(n, "TypeError", str(e))
+
+    def check_attribute(self, n):
+        if not isinstance(n.ctx, ast.Load) or not isinstance(n.value, ast.Name):
+            return
+        name = n.value.id
+        t = self.etype(n.value)
+        if (self.modules and self.counts.get(name, 0) == 1 and name in self.module_alias
+                and self.visible(self.bind_scope[name], n)):
+            mod = SAFE_MODULES[self.module_alias[name]]
+            if not hasattr(mod, n.attr):
+                self.report(n, "AttributeError", f"module '{mod.__name__}' has no attribute '{n.attr}'"
+                            + self.dym(n.attr, dir(mod)), attr=n.attr)
+        elif t:
+            if not hasattr(SAMPLES[t], n.attr):
+                self.report(n, "AttributeError", f"'{t}' object has no attribute '{n.attr}'"
+                            + self.dym(n.attr, dir(SAMPLES[t])), attr=n.attr)
+
+    def check_subscript(self, n):
+        if not isinstance(n.ctx, ast.Load):
+            return
+        vt = self.etype(n.value)
+        sl = n.slice
+        if hasattr(ast, "Index") and isinstance(sl, getattr(ast, "Index")):
+            sl = sl.value
+        if vt in ("int", "float", "bool", "NoneType", "set"):
+            try:
+                SAMPLES[vt][0]
+            except TypeError as e:
+                self.report(n, "TypeError", str(e))
+        elif vt in ("str", "list", "tuple") and not isinstance(sl, ast.Slice):
+            it = self.etype(sl)
+            if it and it not in ("int", "bool"):
+                try:
+                    SAMPLES[vt][SAMPLES[it]]
+                except TypeError as e:
+                    self.report(sl, "TypeError", str(e))
+                except Exception:
+                    pass
+
+    def check_iter(self, it):
+        t = self.etype(it)
+        if t in ("int", "float", "bool", "NoneType"):
+            self.report(it, "TypeError", f"'{t}' object is not iterable")
+
+
+def static_check(src, modules=True):
+    try:
+        tree = ast.parse(src)
+        return _Static(src, tree, modules).run()
+    except Exception:
+        return []
+
+
+EXPLAIN_RULES = [
+    (r"IndentationError: expected an indented block after (.+?) on line (\d+)",
+     "After a line that ends with ':' ({0}, line {1}) Python needs the next line pushed in (indented). "
+     "The highlighted line is not, so Python sees an empty block.",
+     "Add 4 spaces at the start of the highlighted line so it sits inside the block. "
+     "If the block should do nothing, write 'pass' there."),
+    (r"IndentationError: unexpected indent",
+     "This line starts further to the right than the line above it, but nothing above opened a block.",
+     "Remove the extra spaces so it lines up with the line above."),
+    (r"IndentationError: unindent does not match",
+     "Indentation must come in matching levels. The spaces on this line do not match any earlier line.",
+     "Use 4 spaces per level and make this line line up exactly with an earlier line."),
+    (r"TabError",
+     "The code mixes tab characters and spaces to indent, and Python cannot tell how deep the lines are.",
+     "Use only spaces (4 per level). The Fix button turns every tab into 4 spaces."),
+    (r"SyntaxError: expected ':'",
+     "Lines that start a block (if, elif, else, for, while, def, class, try, except, with) must end with a colon.",
+     "Add ':' at the end of the highlighted line."),
+    (r"SyntaxError: '([(\[{])' was never closed",
+     "A bracket '{0}' was opened but never closed.",
+     "Add the matching closing bracket, usually at the end of that line."),
+    (r"SyntaxError: unterminated string literal",
+     "A string started with a quote mark, but the closing quote is missing on that line.",
+     "Add the same quote mark at the end of the string."),
+    (r"SyntaxError: unterminated triple-quoted string",
+     "A string that started with three quotes is never closed.",
+     "Add the three closing quotes where the string should end."),
+    (r"SyntaxError: unmatched '(.)'",
+     "There is a closing bracket '{0}' with no matching opening bracket before it.",
+     "Remove it, or add the missing opening bracket."),
+    (r"SyntaxError: Missing parentheses in call to 'print'",
+     "In Python 3, print is a function, so what you print goes inside brackets.",
+     "Write print(...) with your text between the brackets."),
+    (r"SyntaxError: .*Maybe you meant '==' ",
+     "A single '=' stores a value in a variable. To compare two values (in if or while) you need '=='.",
+     "Change '=' to '==' in the highlighted part."),
+    (r"SyntaxError: invalid syntax\. Perhaps you forgot a comma",
+     "Two things sit next to each other where Python expected a comma between them.",
+     "Add a comma between the items in the highlighted part, or check for a missing operator such as + ."),
+    (r"(?:Syntax|Indentation)Error",
+     "Python could not understand this line.",
+     "Look at the highlighted part and at the line above it. A missing bracket, quote, comma or colon on the "
+     "line above often causes this error."),
+    (r"NameError: name '(\w+)' is not defined\. Did you mean: '(\w+)'",
+     "'{0}' is used here, but there is no variable, function or import with that name. It looks like a typo.",
+     "Python suggests '{1}'. The Fix button applies it."),
+    (r"NameError: name '(\w+)' is not defined",
+     "'{0}' is used here, but nothing with that name exists at this point in the program.",
+     "Check the spelling, give it a value before using it (for example {0} = 0), or add 'import {0}' if it is a module."),
+    (r"UnboundLocalError",
+     "A variable was used inside a function before it was given a value there.",
+     "Assign the variable before you use it, or pass it into the function as an argument."),
+    (r"TypeError: [\w.]+\(\) takes exactly one argument",
+     "This function measures or converts one thing, but you gave it more than one value.",
+     "Remove the extra argument. The Fix button does that for you."),
+    (r"TypeError: [\w.]+\(\) takes .*positional arguments? but",
+     "The function was called with more values than it accepts.",
+     "Remove the extra argument(s), or add a parameter to the function definition."),
+    (r"TypeError: [\w.]+\(\) missing \d+ required",
+     "The function needs more values than you gave it.",
+     "Add the missing argument(s) named in the message."),
+    (r"TypeError: [\w.]+\(\) got an unexpected keyword argument '(\w+)'",
+     "The function has no parameter called '{0}'.",
+     "Check the parameter names where the function is defined."),
+    (r"TypeError: [\w.]+\(\) got multiple values for argument '(\w+)'",
+     "The value for '{0}' was given twice: once by position and once by name.",
+     "Give it only once."),
+    (r'TypeError: can only concatenate str \(not "(\w+)"\) to str',
+     "You cannot join text and a {0} with +.",
+     "Turn the number into text first: \"Age: \" + str(age), or use an f-string: f\"Age: {{age}}\"."),
+    (r"TypeError: unsupported operand type\(s\) for (.+?): '(\w+)' and '(\w+)'",
+     "The operator {0} does not work between a '{1}' and a '{2}'.",
+     "Convert one side so both are the same kind, for example int(...) or str(...)."),
+    (r"TypeError: '(<|<=|>|>=)' not supported between instances of '(\w+)' and '(\w+)'",
+     "You compared a '{1}' with a '{2}'. input() always gives text, even when the user types digits.",
+     "Convert the text first: int(input(...)), or int(age)."),
+    (r"TypeError: object of type '(\w+)' has no len\(\)",
+     "len() counts the items in text, lists and so on. A '{0}' has no length.",
+     "Check which variable you meant, or turn the number into text first: len(str(n))."),
+    (r"TypeError: 'NoneType' object is not (?:subscriptable|iterable|callable)",
+     "A variable holds None (nothing). This often happens when a function has no return, or when a method "
+     "such as list.sort() is assigned to a variable.",
+     "Check where the variable gets its value and make sure it is not None."),
+    (r"TypeError: '(\w+)' object is not iterable",
+     "A for loop needs something it can go through, like a list, text or range(...). A '{0}' cannot be looped over.",
+     "To repeat N times write: for i in range(N). To go through positions write: for i in range(len(x))."),
+    (r"TypeError: 'float' object cannot be interpreted as an integer",
+     "range() needs whole numbers, but / always gives a decimal (3 / 2 is 1.5).",
+     "Use // for whole-number division, or wrap the value in int(...)."),
+    (r"TypeError: 'str' object cannot be interpreted as an integer",
+     "range() needs a number, but got text. input() always returns text.",
+     "Convert it first with int(...)."),
+    (r"TypeError: '(\w+)' object is not callable",
+     "A '{0}' value is written like a function call name(...), but it is not a function.",
+     "Rename the variable that hides the function, or remove the brackets."),
+    (r"TypeError: '(\w+)' object is not subscriptable",
+     "[...] picks items out of text, lists, tuples and dictionaries. A '{0}' has no items to pick.",
+     "Check which variable you meant, and what type it holds."),
+    (r"TypeError: (?:list|string|tuple) indices must be integers",
+     "A position in a list or text must be a whole number.",
+     "Use an int, for example items[int(i)]."),
+    (r"AttributeError: module '(\w+)' has no attribute '(\w+)'",
+     "The module '{0}' does not contain '{1}'. This is usually a typo.",
+     "Check the spelling. If Python suggests a name in the message, the Fix button applies it."),
+    (r"AttributeError: 'NoneType' object has no attribute '(\w+)'",
+     "A variable holds None (nothing), so it has no '{0}'. A function without return, or a method such as "
+     "list.sort(), gave None.",
+     "Check where the variable gets its value."),
+    (r"AttributeError: '(\w+)' object has no attribute '(\w+)'",
+     "A {0} value has no '{1}'.",
+     "Check the spelling and what type the variable really holds."),
+    (r"ZeroDivisionError",
+     "You divided by zero. When this line ran, the number on the right of /, // or % was 0.",
+     "Check the value before dividing, for example: if b != 0: ..."),
+    (r"IndexError",
+     "You asked for a position that does not exist. Positions start at 0, so the last one is len(x) - 1.",
+     "Check the length first, or loop with for item in x."),
+    (r"KeyError",
+     "The dictionary has no entry with that key.",
+     "Check the spelling of the key, or use d.get(key) which gives None instead of stopping."),
+    (r"ValueError: invalid literal for int\(\)",
+     "int() was given text that is not a whole number (letters, spaces or a decimal point).",
+     "Check what was typed, use float() for decimals, or catch it with try / except ValueError."),
+    (r"ValueError: could not convert string to float",
+     "float() was given text that is not a number.",
+     "Check what was typed, or catch it with try / except ValueError."),
+    (r"ModuleNotFoundError: No module named '([\w.]+)'",
+     "Python cannot find a module called '{0}'. It is not installed, or the name is misspelled.",
+     "If it is a package, install it with: python -m pip install {0}"),
+    (r"FileNotFoundError",
+     "There is no file with that name in the folder the program runs from.",
+     "Check the name and save your script in the same folder as the file."),
+    (r"EOFError",
+     "input() was called but there was no more input to read.",
+     "Type your answer in the Input box under the output and press Enter when the program asks."),
+    (r"RecursionError",
+     "A function kept calling itself and never stopped.",
+     "Add a stopping condition so the function eventually returns without calling itself."),
+]
+
+
+def explain(d):
+    text = f"{d['name']}: {d['msg']}"
+    for rx, why, how in EXPLAIN_RULES:
+        m = re.match(rx, text, re.S)
+        if m:
+            g = m.groups()
+            try:
+                return why.format(*g), how.format(*g)
+            except (IndexError, KeyError):
+                return why, how
+    return (f"Python stopped with a {d['name']}.",
+            "Read the message above. The highlighted line is where it happened.")
+
+
+STD_IMPORTS = {"math", "random", "os", "sys", "json", "re", "time", "datetime", "string", "collections",
+               "itertools", "functools", "statistics", "operator", "copy", "csv"}
+
+
+def line_starts(src):
+    return [0] + [m.end() for m in re.finditer("\n", src)]
+
+
+def to_offset(src, line, col0, starts=None):
+    starts = starts or line_starts(src)
+    line = min(max(line, 1), len(starts))
+    return min(starts[line - 1] + max(col0, 0), len(src))
+
+
+def apply_edits(src, edits):
+    for a, b, t in sorted(edits, key=lambda e: e[0], reverse=True):
+        src = src[:a] + t + src[b:]
+    return src
+
+
+def _indent_of(line):
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def _code_end(line):
+    q, i = None, 0
+    while i < len(line):
+        c = line[i]
+        if q:
+            if c == "\\":
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in "\"'":
+            q = c
+        elif c == "#":
+            return len(line[:i].rstrip())
+        i += 1
+    return len(line.rstrip())
+
+
+def _open_stack(line):
+    st, q, i = [], None, 0
+    while i < len(line):
+        c = line[i]
+        if q:
+            if c == "\\":
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in "\"'":
+            q = c
+        elif c == "#":
+            break
+        elif c in "([{":
+            st.append(c)
+        elif c in ")]}" and st:
+            st.pop()
+        i += 1
+    return st
+
+
+def _fx(desc, edits):
+    return {"desc": desc, "edits": edits}
+
+
+def _wrap(a, b, fn):
+    return [(a, a, fn + "("), (b, b, ")")]
+
+
+def _import_pos(src):
+    try:
+        body = ast.parse(src).body
+    except SyntaxError:
+        return 0
+    i = 0
+    if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        i = 1
+    while i < len(body) and isinstance(body[i], ast.ImportFrom) and body[i].module == "__future__":
+        i += 1
+    if i >= len(body):
+        return len(src)
+    first = body[i]
+    ln = min([first.lineno] + [x.lineno for x in getattr(first, "decorator_list", [])])
+    return to_offset(src, ln, 0)
+
+
+def make_fix(src, d):
+    try:
+        return _make_fix(src, d)
+    except Exception:
+        return None
+
+
+def _make_fix(src, d):
+    S, lines = line_starts(src), src.split("\n")
+    name, msg, ln = d["name"], d["msg"], d["line"]
+    L = lines[ln - 1] if 1 <= ln <= len(lines) else ""
+
+    def off(l, c):
+        return to_offset(src, l, c, S)
+
+    span = None
+    if d.get("col"):
+        a = off(ln, d["col"] - 1)
+        b = off(d.get("end_line", ln), max(d.get("end_col", d["col"] + 1) - 1, 0))
+        span = (a, max(a, b))
+
+    if name in ("SyntaxError", "IndentationError", "TabError"):
+        if msg == "expected ':'":
+            end = off(ln, _code_end(L))
+            return _fx(f"add ':' at the end of line {ln}", [(end, end, ":")])
+        m = re.match(r"expected an indented block after (.+?) on line (\d+)", msg)
+        if m:
+            ref = int(m.group(2))
+            want = _indent_of(lines[ref - 1] if 1 <= ref <= len(lines) else "") + 4
+            if ln > len(lines):
+                return _fx("add 'pass' inside the block", [(len(src), len(src), "\n" + " " * want + "pass")])
+            if not L.strip():
+                return _fx(f"add 'pass' inside the block (line {ln})", [(off(ln, 0), off(ln, len(L)), " " * want + "pass")])
+            return _fx(f"indent line {ln} by 4 spaces", [(off(ln, 0), off(ln, _indent_of(L)), " " * want)])
+        if msg == "unexpected indent":
+            prev = next((x for x in reversed(lines[:ln - 1]) if x.strip() and not x.lstrip().startswith("#")), "")
+            return _fx(f"remove the extra indentation on line {ln}",
+                       [(off(ln, 0), off(ln, _indent_of(L)), " " * _indent_of(prev))])
+        if msg.startswith("unindent does not match"):
+            cur = _indent_of(L)
+            cands = sorted({_indent_of(x) for x in lines[:ln - 1] if x.strip() and not x.lstrip().startswith("#")})
+            want = max([c for c in cands if c <= cur] or [0])
+            if want == cur:
+                want = max([c for c in cands if c < cur] or [0])
+            return _fx(f"line up line {ln} with an earlier line", [(off(ln, 0), off(ln, cur), " " * want)])
+        if name == "TabError" or "inconsistent use of tabs" in msg:
+            edits = []
+            for i, x in enumerate(lines, 1):
+                ws = re.match(r"[ \t]*", x).group(0)
+                if "\t" in ws:
+                    edits.append((off(i, 0), off(i, len(ws)), ws.replace("\t", "    ")))
+            return _fx("replace tabs with 4 spaces", edits) if edits else None
+        m = re.match(r"'([(\[{])' was never closed", msg)
+        if m and _open_stack(L) == [m.group(1)]:
+            closer = {"(": ")", "[": "]", "{": "}"}[m.group(1)]
+            end = off(ln, _code_end(L))
+            return _fx(f"add '{closer}' at the end of line {ln}", [(end, end, closer)])
+        if msg.startswith("unterminated string literal") and span:
+            q = next((c for c in L[d["col"] - 1:] if c in "\"'"), None)
+            if q:
+                end = off(ln, len(L.rstrip()))
+                return _fx(f"add the closing {q} at the end of line {ln}", [(end, end, q)])
+        m = re.match(r"unmatched '([)\]}])'", msg)
+        if m and span and src[span[0]:span[0] + 1] == m.group(1):
+            return _fx(f"remove the extra '{m.group(1)}'", [(span[0], span[0] + 1, "")])
+        if msg.startswith("Missing parentheses in call to 'print'"):
+            m = re.match(r"^(\s*)print\s+(.*\S)\s*$", L)
+            if m and "#" not in m.group(2):
+                return _fx("add brackets: print(...)", [(off(ln, 0), off(ln, len(L)), f"{m.group(1)}print({m.group(2)})")])
+        if "Maybe you meant '==' " in msg and span:
+            seg = src[span[0]:span[1]]
+            pos = [x.start() for x in re.finditer(r"(?<![=!<>:])=(?!=)", seg)]
+            if len(pos) == 1:
+                return _fx("change '=' to '=='", [(span[0] + pos[0], span[0] + pos[0] + 1, "==")])
+        return None
+
+    def word_at(word, prefix=""):
+        if span and src[span[0]:span[1]] == word:
+            return span[0]
+        m = re.search(prefix + r"\b" + re.escape(word) + r"\b", L)
+        return off(ln, m.end() - len(word)) if m else None
+
+    if name == "NameError":
+        m = re.match(r"name '(\w+)' is not defined(?:\. Did you mean: '(\w+)'\?)?", msg)
+        if m:
+            bad, good = m.group(1), m.group(2)
+            if good:
+                a = word_at(bad)
+                if a is not None:
+                    return _fx(f"change '{bad}' to '{good}'", [(a, a + len(bad), good)])
+            elif bad in STD_IMPORTS:
+                p = _import_pos(src)
+                return _fx(f"add 'import {bad}' at the top", [(p, p, f"import {bad}\n")])
+        return None
+    if name == "AttributeError":
+        m = re.search(r"has no attribute '(\w+)'\. Did you mean: '(\w+)'\?", msg)
+        if m:
+            bad, good = m.group(1), m.group(2)
+            a = word_at(bad, r"\.")
+            if a is not None:
+                return _fx(f"change '{bad}' to '{good}'", [(a, a + len(bad), good)])
+        return None
+
+    if name == "TypeError" and span:
+        tree = ast.parse(src)
+
+        def nspan(n):
+            return (off(n.lineno, _char_col(lines, n.lineno, n.col_offset)),
+                    off(n.end_lineno, _char_col(lines, n.end_lineno, n.end_col_offset)))
+
+        def find(*classes):
+            for n in ast.walk(tree):
+                if (not classes or isinstance(n, classes)) and hasattr(n, "end_lineno") and nspan(n) == span:
+                    return n
+            return None
+
+        m = re.match(r"[\w.]+\(\) takes (?:exactly one argument \((\d+) given\)|(?:from \d+ to )?(\d+) "
+                     r"positional arguments? but (\d+) (?:was|were) given)", msg)
+        if m:
+            keep = 1 if m.group(1) else int(m.group(2))
+            call = find(ast.Call)
+            if call and len(call.args) > keep and not any(isinstance(a, ast.Starred) for a in call.args):
+                extra = len(call.args) - keep
+                start = nspan(call.args[keep - 1])[1] if keep else nspan(call.args[0])[0]
+                return _fx(f"remove the {extra} extra argument{'s' if extra > 1 else ''}",
+                           [(start, nspan(call.args[-1])[1], "")])
+            return None
+        if re.match(r'can only concatenate str \(not "\w+"\) to str', msg):
+            n = find(ast.BinOp)
+            if n:
+                return _fx("convert the number with str(...)", _wrap(*nspan(n.right), "str"))
+        m = re.match(r"unsupported operand type\(s\) for \+: '(\w+)' and 'str'", msg)
+        if m:
+            n = find(ast.BinOp)
+            if n:
+                return _fx("convert the number with str(...)", _wrap(*nspan(n.left), "str"))
+        m = re.match(r"'(<|<=|>|>=)' not supported between instances of '(\w+)' and '(\w+)'", msg)
+        if m:
+            n = find(ast.Compare)
+            lt, rt = m.group(2), m.group(3)
+            if n and lt == "str" and rt in ("int", "float"):
+                fn = "float" if rt == "float" else "int"
+                return _fx(f"convert the text with {fn}(...)", _wrap(*nspan(n.left), fn))
+            if n and rt == "str" and lt in ("int", "float"):
+                fn = "float" if lt == "float" else "int"
+                return _fx(f"convert the text with {fn}(...)", _wrap(*nspan(n.comparators[0]), fn))
+        if msg == "'int' object is not iterable":
+            return _fx("loop with range(...)", _wrap(span[0], span[1], "range"))
+        if msg == "'float' object cannot be interpreted as an integer":
+            n = find()
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div):
+                lb, ra = nspan(n.left)[1], nspan(n.right)[0]
+                i = src[lb:ra].find("/")
+                if i >= 0:
+                    return _fx("use // for whole-number division", [(lb + i, lb + i + 1, "//")])
+            return _fx("convert with int(...)", _wrap(span[0], span[1], "int"))
+        if msg == "'str' object cannot be interpreted as an integer":
+            return _fx("convert with int(...)", _wrap(span[0], span[1], "int"))
+    return None
+
+
+def _char_col(lines, lineno, byte_off):
+    line = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+    return len(line.encode("utf-8")[:byte_off].decode("utf-8", "ignore"))
+
+
+TRACER_SRC = r'''
+import sys, json, reprlib, types, builtins, traceback, linecache
+script, out_path, inputs_json, display = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+USER = "<user>"
+MAX_STEPS, MAX_OUT = 3000, 20000
+with open(script, encoding="utf-8") as f:
+    src = f.read()
+linecache.cache[USER] = (len(src), None, src.splitlines(True), USER)
+inputs = json.loads(inputs_json)
+R = reprlib.Repr()
+R.maxstring = R.maxother = 40
+R.maxlist = R.maxtuple = R.maxset = R.maxfrozenset = R.maxdeque = R.maxarray = 8
+R.maxdict = 6
+R.maxlevel = 2
+def rp(v):
+    try:
+        return R.repr(v)
+    except BaseException:
+        return "<unprintable>"
+steps, out, outlen, hit = [], [], [0], [False]
+class Out:
+    def write(self, s):
+        s = str(s)
+        if outlen[0] < MAX_OUT:
+            out.append(s)
+            outlen[0] += len(s)
+        return len(s)
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+sys.stdout = sys.stderr = Out()
+def fake_input(prompt=""):
+    sys.stdout.write(str(prompt))
+    if not inputs:
+        raise EOFError("EOF when reading a line")
+    v = inputs.pop(0)
+    sys.stdout.write(v + "\n")
+    return v
+builtins.input = fake_input
+class StepLimit(BaseException):
+    pass
+SKIP = (types.ModuleType, types.FunctionType, types.BuiltinFunctionType, type)
+def snap(d):
+    res = {}
+    for k, v in list(d.items()):
+        if k.startswith("__") or k.startswith(".") or isinstance(v, SKIP):
+            continue
+        res[k] = rp(v)
+    return res
+g = {"__name__": "__main__", "__file__": display, "__builtins__": builtins}
+def stack_of(frame):
+    names, f = [], frame
+    while f is not None:
+        if f.f_code.co_filename == USER:
+            names.append([f.f_code.co_name, f.f_lineno])
+        f = f.f_back
+    return names[::-1]
+pending = [False]
+def tracer(frame, event, arg):
+    if frame.f_code.co_filename != USER:
+        return None
+    if event == "exception":
+        pending[0] = True
+        return tracer
+    if event == "line":
+        pending[0] = False
+    if event == "line" or event == "return":
+        is_mod = frame.f_code.co_name == "<module>"
+        if event == "return" and pending[0]:
+            return tracer
+        if len(steps) >= MAX_STEPS:
+            hit[0] = True
+            raise StepLimit()
+        st = {"line": frame.f_lineno, "ev": "end" if (event == "return" and is_mod) else event, "fn": frame.f_code.co_name,
+              "vars": snap(frame.f_locals), "stack": stack_of(frame), "outlen": outlen[0]}
+        if not is_mod:
+            st["globals"] = snap(g)
+        if event == "return":
+            st["ret"] = rp(arg)
+        steps.append(st)
+    return tracer
+err = None
+try:
+    code = compile(src, USER, "exec")
+except SyntaxError as e:
+    err = {"name": type(e).__name__, "msg": e.msg, "line": e.lineno or 1,
+           "text": "".join(traceback.format_exception_only(type(e), e)).replace('File "<user>"', 'File "' + display + '"')}
+else:
+    sys.settrace(tracer)
+    try:
+        exec(code, g)
+    except StepLimit:
+        pass
+    except SystemExit:
+        pass
+    except BaseException:
+        sys.settrace(None)
+        et, ev, tb = sys.exc_info()
+        line, t = None, tb
+        while t is not None:
+            if t.tb_frame.f_code.co_filename == USER:
+                line = t.tb_lineno
+            t = t.tb_next
+        ents = [x for x in traceback.extract_tb(tb)[1:] if x.filename != "<string>"]
+        text = ("Traceback (most recent call last):\n" + "".join(traceback.format_list(ents)) +
+                "".join(traceback.format_exception_only(et, ev))).replace('File "<user>"', 'File "' + display + '"')
+        err = {"name": et.__name__, "msg": str(ev), "line": line or 1, "text": text}
+    finally:
+        sys.settrace(None)
+sys.stdout = sys.__stdout__
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump({"steps": steps, "output": "".join(out), "error": err, "truncated": hit[0]}, f)
+'''
+
+
+ISBN_OK = '''def calc_check_digit(digits, length):
+    if length == 10:
+        total = sum(d * (10 - i) for i, d in enumerate(digits))
+        check = (11 - total % 11) % 11
+        return 'X' if check == 10 else str(check)
+    total = sum(d * (1 if i % 2 == 0 else 3) for i, d in enumerate(digits))
+    return str((10 - total % 10) % 10)
+
+
+def validate_isbn(isbn, length):
+    if len(isbn) != length:
+        print(f'ISBN-{length} code should be {length} digits long.')
+        return
+    main_digits = [int(c) for c in isbn[:length - 1]]
+    given_check_digit = isbn[length - 1].upper()
+    expected = calc_check_digit(main_digits, length)
+    if given_check_digit == expected:
+        print(f'ISBN-{length} {isbn} is valid.')
+    else:
+        print(f'Invalid. Expected check digit {expected}, got {given_check_digit}.')
+
+
+isbn = input('Enter an ISBN: ').replace('-', '')
+length = len(isbn)
+if length in (10, 13):
+    validate_isbn(isbn, length)
+else:
+    print('An ISBN must have 10 or 13 digits.')
+'''
+STARTER = '''# Write or paste any Python code here, then press F5 (or Run).
+name = input("Your name: ")
+print(f"Hello, {name}!")
+'''
+EXAMPLES = [
+    ("IndentationError (ISBN checker)",
+     ISBN_OK.replace("    validate_isbn(isbn, length)\nelse:", "validate_isbn(isbn, length)\nelse:")),
+    ("SyntaxError: missing colon",
+     'def greet(name)\n    print(f"Hello, {name}!")\n\n\ngreet("World")\n'),
+    ("TypeError: len() with two arguments",
+     "def validate_isbn(isbn, length):\n    if len(isbn, length) != length:\n"
+     "        print(f'ISBN-{length} code should be {length} digits long.')\n        return\n"
+     "    print('Length is fine.')\n\n\nvalidate_isbn(\"0306406152\", 10)\n"),
+    ("NameError: misspelled variable",
+     'total = 0\nfor n in range(1, 6):\n    total += n\nprint("Sum:", totl)\n'),
+    ("ZeroDivisionError across functions",
+     "def average(values):\n    return sum(values) / len(values)\n\n\ndef report(groups):\n"
+     "    for name, values in groups.items():\n        print(name, average(values))\n\n\n"
+     'report({"a": [1, 2, 3], "b": []})\n'),
+    ("Step-by-step demo (loop and function)",
+     "def total_price(prices, tax):\n    total = 0\n    for p in prices:\n        total = total + p\n"
+     "    return total * (1 + tax)\n\n\ncart = [12.5, 8, 3.25]\nresult = total_price(cart, 0.1)\n"
+     "print(\"Total:\", round(result, 2))\n"),
+    ("Working program (ISBN checker)", ISBN_OK),
+]
+
+
+def _works(p):
+    try:
+        r = subprocess.run([p, "-c", "import sys;print(sys.version_info[0])"], capture_output=True, text=True,
+                           timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return r.returncode == 0 and r.stdout.strip() == "3"
+    except Exception:
+        return False
+
+
+def bundled_python():
+    return os.path.join(os.path.dirname(sys.executable), "python", "python.exe")
+
+
+def _registered_pythons():
+    out = []
+    if sys.platform != "win32":
+        return out
+    try:
+        import winreg
+    except ImportError:
+        return out
+    found = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"SOFTWARE\Python\PythonCore") as k:
+                i = 0
+                while True:
+                    try:
+                        ver = winreg.EnumKey(k, i)
+                    except OSError:
+                        break
+                    i += 1
+                    try:
+                        with winreg.OpenKey(k, ver + r"\InstallPath") as ip:
+                            try:
+                                exe = winreg.QueryValueEx(ip, "ExecutablePath")[0]
+                            except OSError:
+                                exe = os.path.join(winreg.QueryValueEx(ip, "")[0], "python.exe")
+                    except OSError:
+                        continue
+                    found.append((ver, exe))
+        except OSError:
+            pass
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        import glob
+        for exe in glob.glob(os.path.join(local, "Programs", "Python", "Python3*", "python.exe")):
+            found.append((os.path.basename(os.path.dirname(exe))[6:], exe))
+
+    def key(item):
+        nums = re.findall(r"\d+", item[0])
+        return [int(n) for n in nums[:2]] or [0]
+    for ver, exe in sorted(found, key=key, reverse=True):
+        if ver.startswith("3") and os.path.isfile(exe) and "WindowsApps" not in exe and exe not in out:
+            out.append(exe)
+    return out
+
+
+def find_python():
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+    cands = []
+    for name in ("python", "python3", "py"):
+        p = shutil.which(name)
+        if p and "WindowsApps" not in p:
+            cands.append(p)
+    cands += _registered_pythons()
+    cands.append(bundled_python())
+    for c in cands:
+        if os.path.isfile(c) and _works(c):
+            return c
+    return None
+
+
+def pump(stream, kind, q, rid):
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    while True:
+        chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(1)
+        if not chunk:
+            break
+        s = dec.decode(chunk)
+        if s:
+            q.put((rid, kind, s))
+    tail = dec.decode(b"", True)
+    if tail:
+        q.put((rid, kind, tail))
+
+
+AC_BASE = set(keyword.kwlist) | {n for n in dir(builtins) if not n.startswith("_")}
+
+def settings_path():
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "PyIDE", "settings.json")
+
+
+def load_settings():
+    try:
+        with open(settings_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(d):
+    try:
+        os.makedirs(os.path.dirname(settings_path()), exist_ok=True)
+        with open(settings_path(), "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    except OSError:
+        pass
+
+
+def parse_version(v):
+    n = [int(x) for x in re.findall(r"\d+", v or "")[:3]]
+    return tuple(n + [0] * (3 - len(n)))
+
+
+GUIDE = [
+    ("Welcome to PyIDE",
+     "A light, fast Python editor that tells you what went wrong, in plain words, and often fixes it "
+     "with one click.\n\nThis quick tour takes about a minute. You can open it again any time from "
+     "Help \u25B8 Welcome guide.",
+     None),
+    ("1.  Write and run",
+     "Type your code in the editor and press F5 (or the green Run button). The result appears on the right.\n\n"
+     "If your program asks a question with input(), type the answer in the Input box under the output "
+     "and press Enter. Shift+F5 stops a running program.",
+     'name = input("Your name? ")\nprint("Hello,", name)'),
+    ("2.  Mistakes explained, and fixed",
+     "PyIDE underlines problems while you type, before you run anything. The bar under the editor says why "
+     "it is wrong and how to fix it. Often a green Fix button repairs it in one click (Ctrl+Z undoes it).",
+     'print "Hello"        \u2192  Fix  \u2192   print("Hello")'),
+    ("3.  Watch your code run",
+     "Press F8 to run your program one line at a time. A table shows every variable and highlights the "
+     "ones that just changed, and the output builds up as you go.\n\n"
+     "Use Back, Next or Play, or drag the slider. Press Esc to leave.",
+     None),
+    ("4.  Work faster",
+     "Several files:   Ctrl+O open (pick many)   Ctrl+N new   Ctrl+W close   Ctrl+Tab switch\n"
+     "Find / replace:   Ctrl+F   Ctrl+H\n"
+     "Everything:   Ctrl+Shift+P opens the command palette\n"
+     "Comment lines:   Ctrl+/        Zoom:   Ctrl + and Ctrl -\n"
+     "Suggestions pop up as you type: Up/Down to choose, Enter or Tab to accept.",
+     None),
+]
+
+
+class Doc:
+    def __init__(self):
+        self.text = None
+        self.path = None
+        self.dirty = False
+        self.diags = []
+        self.run_diag = None
+        self.run_src = ""
+        self._diag_src = ""
+
+
+def _doc_attr(name):
+    return property(lambda self: getattr(self.doc, name), lambda self, v: setattr(self.doc, name, v))
+
+
+class IDE:
+    text = _doc_attr("text")
+    path = _doc_attr("path")
+    dirty = _doc_attr("dirty")
+    diags = _doc_attr("diags")
+    run_diag = _doc_attr("run_diag")
+    run_src = _doc_attr("run_src")
+    _diag_src = _doc_attr("_diag_src")
+
+    def __init__(self, root, path=None):
+        self.root = root
+        self.doc = Doc()
+        self.docs = [self.doc]
+        self.run_doc = None
+        self.trace_doc = None
+        self._keys_ready = False
+        self._tab_sig = None
+        self.path = None
+        self.dirty = False
+        self.diags = []
+        self.shown = None
+        self.same_py = True
+        self.run_diag = None
+        self.proc = None
+        self.rid = 0
+        self.q = queue.Queue()
+        self.err_buf = ""
+        self.out_len = 0
+        self.script_name = "main.py"
+        self.tmpdir = None
+        self.py = None
+        self.py_version = ""
+        self._hl_job = self._chk_job = None
+        self._problem_shown = False
+        self._ver = None
+        self._ver_shown = False
+        self._upd = None
+        self.update_info = None
+        self._dl = None
+        self._guide = None
+        self.stepping = False
+        self._tracing = False
+        self.trace = None
+        self.step_i = 0
+        self.step_line = None
+        self.step_src = ""
+        self._play_job = None
+        self._scale_busy = False
+        self.run_src = ""
+        self._diag_src = ""
+        self._cur_diag = None
+        self._fx_cache = {}
+        self._find_open = False
+        self._ac_on = False
+        self._ac_pre = ""
+
+        mono = "TkFixedFont"
+        fams = set(tkfont.families())
+        for f in ("Cascadia Code", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Courier New"):
+            if f in fams:
+                mono = f
+                break
+        self.font = tkfont.Font(family=mono, size=12)
+        self.ui_font = tkfont.Font(family="Segoe UI" if "Segoe UI" in fams else "TkDefaultFont", size=10)
+
+        root.title(APP)
+        try:
+            self.logo128 = tk.PhotoImage(data=LOGO_128)
+            root.iconphoto(True, self.logo128)
+            self.logo28 = tk.PhotoImage(data=LOGO_28)
+        except tk.TclError:
+            self.logo28 = None
+        root.geometry("1240x780")
+        root.minsize(760, 480)
+        root.configure(bg=C["bg"])
+        self.build_menu()
+        self.build_ui()
+        self.bind_keys()
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        files = [path] if isinstance(path, str) else list(path or [])
+        files = [f for f in files if os.path.isfile(f)]
+        if files:
+            for f in files:
+                self.open_path(f)
+        else:
+            self.set_text(STARTER)
+        self._det = threading.Thread(target=self.detect_version, daemon=True)
+        self._det.start()
+        self.poll()
+        self.settings = load_settings()
+        if not self.settings.get("guide_seen"):
+            self.settings["guide_seen"] = True
+            save_settings(self.settings)
+            root.after(600, self.show_guide)
+        root.after(2500, self.check_update)
+
+    def build_menu(self):
+        m = tk.Menu(self.root)
+        f = tk.Menu(m, tearoff=0)
+        f.add_command(label="New", accelerator="Ctrl+N", command=self.new_file)
+        f.add_command(label="Open…", accelerator="Ctrl+O", command=self.open_dialog)
+        f.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
+        f.add_command(label="Save As…", accelerator="Ctrl+Shift+S", command=self.save_as)
+        f.add_separator()
+        f.add_command(label="Exit", command=self.quit)
+        m.add_cascade(label="File", menu=f)
+        ed = tk.Menu(m, tearoff=0)
+        ed.add_command(label="Find", accelerator="Ctrl+F", command=self.open_find)
+        ed.add_command(label="Replace", accelerator="Ctrl+H", command=lambda: self.open_find(True))
+        ed.add_command(label="Toggle comment", accelerator="Ctrl+/", command=self.toggle_comment)
+        ed.add_separator()
+        ed.add_command(label="Command palette", accelerator="Ctrl+Shift+P", command=self.open_palette)
+        m.add_cascade(label="Edit", menu=ed)
+        r = tk.Menu(m, tearoff=0)
+        r.add_command(label="Run", accelerator="F5", command=self.run)
+        r.add_command(label="Stop", accelerator="Shift+F5", command=self.stop)
+        r.add_separator()
+        r.add_command(label="Step through (next step)", accelerator="F8", command=self.start_step)
+        r.add_command(label="Previous step", accelerator="Shift+F8", command=lambda: self.step_by(-1))
+        r.add_command(label="Exit stepping", accelerator="Esc", command=self.exit_step)
+        m.add_cascade(label="Run", menu=r)
+        e = tk.Menu(m, tearoff=0)
+        for name, code in EXAMPLES:
+            e.add_command(label=name, command=lambda c=code: self.load_example(c))
+        m.add_cascade(label="Examples", menu=e)
+        h = tk.Menu(m, tearoff=0)
+        h.add_command(label="Welcome guide", command=self.show_guide)
+        h.add_command(label="Check for updates\u2026", command=lambda: self.check_update(True))
+        h.add_separator()
+        h.add_command(label="About PyIDE", command=self.show_about)
+        m.add_cascade(label="Help", menu=h)
+        self.root.config(menu=m)
+
+    def btn(self, parent, text, cmd, bg=None, fg=None, bold=False, hover=None):
+        b = tk.Button(parent, text=text, command=cmd, bd=0, relief="flat", padx=14, pady=5,
+                      bg=bg or C["panel"], fg=fg or C["text"], activebackground=C["run_hi"] if bg == C["run"] else "#333",
+                      activeforeground="#fff", disabledforeground="#666", cursor="hand2",
+                      font=(self.ui_font.actual("family"), 10, "bold" if bold else "normal"))
+        base = bg or C["panel"]
+        hover = hover or (C["run_hi"] if bg == C["run"] else "#303642")
+        b.bind("<Enter>", lambda e: b.cget("state") == "normal" and b.config(bg=hover))
+        b.bind("<Leave>", lambda e: b.cget("state") == "normal" and b.config(bg=base))
+        return b
+
+    def build_ui(self):
+        r = self.root
+        st = ttk.Style()
+        try:
+            st.theme_use("clam")
+        except tk.TclError:
+            pass
+        st.configure("Dark.Vertical.TScrollbar", troughcolor=C["bg"], background="#424242",
+                     bordercolor=C["bg"], arrowcolor="#aaaaaa", lightcolor="#424242", darkcolor="#424242")
+        st.configure("Dark.Horizontal.TScrollbar", troughcolor=C["bg"], background="#424242",
+                     bordercolor=C["bg"], arrowcolor="#aaaaaa", lightcolor="#424242", darkcolor="#424242")
+
+        top = tk.Frame(r, bg=C["chrome"], padx=10, pady=7)
+        top.pack(fill="x")
+        if self.logo28:
+            tk.Label(top, image=self.logo28, bg=C["chrome"]).pack(side="left", padx=(2, 8))
+        tk.Label(top, text="PyIDE", bg=C["chrome"], fg=C["text"], font=(self.ui_font.actual("family"), 11, "bold")).pack(side="left", padx=(0, 14))
+        self.btn(top, "New", self.new_file).pack(side="left", padx=(0, 6))
+        self.btn(top, "Open", self.open_dialog).pack(side="left", padx=(0, 6))
+        self.btn(top, "Save", self.save).pack(side="left", padx=(0, 6))
+        self.run_btn = self.btn(top, "\u25B6  Run  (F5)", self.run, bg=C["run"], fg="#fff", bold=True)
+        self.run_btn.pack(side="right")
+        self.stop_btn = self.btn(top, "Stop", self.stop)
+        self.stop_btn.pack(side="right", padx=(0, 8))
+        self.stop_btn.config(state="disabled")
+        self.upd_btn = self.btn(top, "", self.do_update, bg="#b7791f", fg="#fff", bold=True, hover="#d69e2e")
+        self.step_btn = self.btn(top, "Step through  (F8)", self.start_step)
+        self.step_btn.pack(side="right", padx=(0, 8))
+        self.title_lbl = tk.Label(top, text="", bg=C["chrome"], fg=C["dim"], font=self.ui_font)
+        self.title_lbl.pack(side="left", padx=14)
+
+        status = tk.Frame(r, bg=C["status"])
+        status.pack(side="bottom", fill="x")
+        self.st_problem = tk.Label(status, text="No syntax errors", bg=C["status"], fg=C["dim"], font=self.ui_font, anchor="w", padx=10)
+        self.st_problem.pack(side="left")
+        self.st_ver = tk.Label(status, text="Python", bg=C["status"], fg=C["dim"], font=self.ui_font, padx=10)
+        self.st_ver.pack(side="right")
+        self.st_pos = tk.Label(status, text="Ln 1, Col 1", bg=C["status"], fg=C["dim"], font=self.ui_font, padx=10)
+        self.st_pos.pack(side="right")
+
+        pw = tk.PanedWindow(r, orient="horizontal", bg=C["line"], sashwidth=5, sashrelief="flat", bd=0, opaqueresize=True)
+        pw.pack(fill="both", expand=True)
+
+        left = tk.Frame(pw, bg=C["bg"])
+        pw.add(left, stretch="always", minsize=300, width=720)
+        PB = "#2a1c1c"
+        ui_bold = tkfont.Font(family=self.ui_font.actual("family"), size=10, weight="bold")
+        self.problem = tk.Frame(left, bg=PB)
+        self.pb_title = tk.Label(self.problem, text="", bg=PB, fg="#ff9d9d", anchor="w", justify="left",
+                                 font=ui_bold, cursor="hand2", wraplength=640)
+        self.pb_title.pack(fill="x", padx=12, pady=(8, 2))
+        self.pb_title.bind("<Button-1>", lambda e: self.goto_diag())
+        self.pb_text = tk.Label(self.problem, text="", bg=PB, fg="#e3cccc", anchor="w", justify="left",
+                                font=self.ui_font, wraplength=640)
+        self.pb_text.pack(fill="x", padx=12)
+        pb_row = tk.Frame(self.problem, bg=PB)
+        pb_row.pack(fill="x", padx=12, pady=(6, 9))
+        self.pb_fix = tk.Button(pb_row, text="", command=self.apply_fix, bd=0, relief="flat", padx=12, pady=4,
+                                bg=C["run"], fg="#fff", activebackground=C["run_hi"], activeforeground="#fff",
+                                cursor="hand2", font=ui_bold)
+        self.pb_next = tk.Button(pb_row, text="", command=self.goto_diag, bd=0, relief="flat", padx=12, pady=4,
+                                 bg="#4a3030", fg="#ffd9d9", activebackground="#5c3a3a", activeforeground="#fff",
+                                 cursor="hand2", font=self.ui_font)
+        left.bind("<Configure>", lambda e: [w.config(wraplength=max(220, e.width - 30))
+                                             for w in (self.pb_title, self.pb_text)])
+        self.problem_pack = dict(side="bottom", fill="x")
+        self.tabbar = tk.Frame(left, bg=C["chrome"])
+        self.tabbar.pack(side="top", fill="x")
+        body = tk.Frame(left, bg=C["bg"])
+        body.pack(side="top", fill="both", expand=True)
+        self.body = body
+        self.lnums = tk.Canvas(body, width=58, bg=C["bg"], highlightthickness=0, bd=0)
+        self.lnums.pack(side="left", fill="y")
+        self.vs = ttk.Scrollbar(body, orient="vertical", style="Dark.Vertical.TScrollbar")
+        self.hs = ttk.Scrollbar(left, orient="horizontal", style="Dark.Horizontal.TScrollbar")
+        self.vs.pack(side="right", fill="y")
+        self.hs.pack(side="bottom", fill="x", in_=left)
+        self.doc.text = self.make_text()
+        self.show_text(self.doc.text)
+
+        self.build_find_bar(left)
+        self.build_ac()
+
+        right = tk.Frame(pw, bg=C["term"])
+        pw.add(right, stretch="always", minsize=260)
+        head = tk.Frame(right, bg=C["chrome"])
+        head.pack(fill="x")
+        self._head = head
+        tk.Label(head, text="OUTPUT", bg=C["chrome"], fg=C["dim"], font=(self.ui_font.actual("family"), 9), padx=14, pady=8).pack(side="left")
+        clr = tk.Label(head, text="Clear", bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=12, cursor="hand2")
+        clr.pack(side="right")
+        clr.bind("<Button-1>", lambda e: self.clear_out())
+
+        inp = tk.Frame(right, bg=C["chrome"], padx=10, pady=8)
+        inp.pack(side="bottom", fill="x")
+        tk.Label(inp, text="Input \u25B8", bg=C["chrome"], fg="#7ee0f5", font=self.ui_font).pack(side="left", padx=(0, 8))
+        self.entry = tk.Entry(inp, bg=C["bg"], fg="#e6e6e6", insertbackground="#fff", relief="flat",
+                              highlightthickness=1, highlightbackground="#333", highlightcolor=C["accent"], font=self.font)
+        self.entry.pack(side="left", fill="x", expand=True, ipady=4)
+        self.entry.bind("<Return>", self.send_input)
+        self.entry.bind("<Control-d>", self.close_stdin)
+
+        ovs = ttk.Scrollbar(right, orient="vertical", style="Dark.Vertical.TScrollbar")
+        ovs.pack(side="right", fill="y")
+        self.out = tk.Text(right, wrap="char", state="disabled", font=self.font, bg=C["term"], fg="#e6e6e6",
+                           bd=0, highlightthickness=0, padx=12, pady=8, selectbackground=C["sel"],
+                           yscrollcommand=ovs.set, cursor="arrow")
+        ovs.config(command=self.out.yview)
+        self.out.pack(side="left", fill="both", expand=True)
+        o = self.out
+        o.tag_configure("err", foreground="#f48771")
+        o.tag_configure("caret", foreground="#ff6b6b")
+        o.tag_configure("name", foreground="#ff8b8b", font=self.font_bold())
+        o.tag_configure("in", foreground="#7ee0f5")
+        o.tag_configure("cmd", foreground="#7d8590")
+        o.tag_configure("meta", foreground="#7d8590")
+        o.tag_configure("bad", foreground="#d88a8a")
+        o.tag_configure("good", foreground="#6fbf8a")
+        o.tag_configure("link", underline=True, foreground="#ffb4a3")
+        o.tag_bind("link", "<Button-1>", self.on_link)
+        o.tag_bind("link", "<Enter>", lambda e: o.config(cursor="hand2"))
+        o.tag_bind("link", "<Leave>", lambda e: o.config(cursor="arrow"))
+        self.build_step_panel(right)
+        self.refresh_buttons()
+
+    def build_step_panel(self, right):
+        SB = "#14202e"
+        f = self.ui_font
+        bold = tkfont.Font(family=f.actual("family"), size=10, weight="bold")
+        sf = tk.Frame(right, bg=SB)
+        self.step_frame = sf
+
+        def sbtn(parent, text, cmd):
+            return tk.Button(parent, text=text, command=cmd, bd=0, relief="flat", padx=10, pady=3,
+                             bg="#26384d", fg="#fff", activebackground="#34506f", activeforeground="#fff",
+                             cursor="hand2", font=f)
+        r1 = tk.Frame(sf, bg=SB)
+        r1.pack(fill="x", padx=10, pady=(8, 2))
+        self.step_lbl = tk.Label(r1, text="", bg=SB, fg="#ffd166", font=bold)
+        self.step_lbl.pack(side="left")
+        sbtn(r1, "Exit \u2715", self.exit_step).pack(side="right")
+        self.play_btn = sbtn(r1, "\u25B6 Play", self.toggle_play)
+        self.play_btn.pack(side="right", padx=(0, 6))
+        sbtn(r1, "Next \u25B8", lambda: self.step_by(1)).pack(side="right", padx=(0, 6))
+        sbtn(r1, "\u25C2 Back", lambda: self.step_by(-1)).pack(side="right", padx=(0, 6))
+        self.step_scale = tk.Scale(sf, from_=1, to=2, orient="horizontal", showvalue=0, bd=0, highlightthickness=0,
+                                   bg=SB, troughcolor="#0c141d", activebackground="#ffd166", sliderrelief="flat",
+                                   command=self._on_scale)
+        self.step_scale.pack(fill="x", padx=10)
+        self.step_info = tk.Label(sf, text="", bg=SB, fg="#c9d4e0", font=f, anchor="w", justify="left", wraplength=400)
+        self.step_info.pack(fill="x", padx=10, pady=(2, 4))
+        sf.bind("<Configure>", lambda e: self.step_info.config(wraplength=max(150, e.width - 24)))
+        self.vars_txt = tk.Text(sf, height=10, wrap="word", state="disabled", bg="#0c141d", fg="#d4d4d4", bd=0,
+                                highlightthickness=0, padx=10, pady=6, font=self.font, cursor="arrow")
+        self.vars_txt.pack(fill="x", padx=10, pady=(0, 8))
+        v = self.vars_txt
+        v.tag_configure("h", foreground="#8fa3b8", font=bold)
+        v.tag_configure("n", foreground=SYN["v"])
+        v.tag_configure("v", foreground=SYN["s"])
+        v.tag_configure("chg", background="#4b3a00", foreground="#ffd166")
+        v.tag_configure("dim", foreground="#6f7f90")
+
+    def font_bold(self):
+        f = self.font.copy()
+        f.configure(weight="bold")
+        self._bold = f
+        return f
+
+    def apply_font(self):
+        for d in self.docs:
+            if d.text is not None:
+                d.text.configure(font=self.font, tabs=(self.font.measure(" " * 4),))
+
+    def bind_keys(self):
+        r = self.root
+        self._both = []
+
+        def both(seq, fn):
+            self._both.append((seq, fn))
+            r.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
+
+        both("<F5>", self.run)
+        both("<Control-Return>", self.run)
+        both("<Shift-F5>", self.stop)
+        both("<F8>", self.start_step)
+        both("<Control-f>", self.open_find)
+        both("<Control-h>", lambda: self.open_find(True))
+        both("<Control-P>", self.open_palette)
+        both("<Shift-F8>", lambda: self.step_by(-1))
+        r.bind("<Escape>", lambda e: self.exit_step(), add="+")
+        both("<Control-s>", self.save)
+        both("<Control-S>", self.save_as)
+        both("<Control-o>", self.open_dialog)
+        both("<Control-n>", self.new_file)
+        both("<Control-w>", self.close_tab)
+        both("<Control-Tab>", lambda: self.cycle_tab(1))
+        both("<Control-Shift-Tab>", lambda: self.cycle_tab(-1))
+        both("<Control-ISO_Left_Tab>", lambda: self.cycle_tab(-1))
+        for seq in ("<Control-equal>", "<Control-plus>"):
+            both(seq, lambda: self.zoom(1))
+        both("<Control-minus>", lambda: self.zoom(-1))
+        self._keys_ready = True
+        for d in self.docs:
+            if d.text is not None:
+                self.bind_text(d.text)
+
+    def bind_text(self, t):
+        t.bind("<<Modified>>", self.on_modified)
+        t.bind("<Return>", self.on_return)
+        t.bind("<Tab>", self.on_tab)
+        t.bind("<Shift-Tab>", self.on_shift_tab)
+        t.bind("<ISO_Left_Tab>", self.on_shift_tab)
+        t.bind("<BackSpace>", self.on_backspace)
+        t.bind("<KeyPress>", self.on_keypress, add="+")
+        t.bind("<KeyRelease>", lambda e: self.update_cursor())
+        t.bind("<KeyRelease>", self.on_ac_key, add="+")
+        t.bind("<Up>", lambda e: self.ac_nav(-1))
+        t.bind("<Down>", lambda e: self.ac_nav(1))
+        t.bind("<Escape>", self.on_text_escape)
+        t.bind("<ButtonPress-1>", lambda e: self.ac_hide(), add="+")
+        t.bind("<ButtonRelease-1>", lambda e: self.update_cursor())
+        t.bind("<Configure>", lambda e: self.redraw_lnums())
+        t.bind("<Control-slash>", self.toggle_comment)
+        t.bind("<Control-MouseWheel>", lambda e: (self.zoom(1 if e.delta > 0 else -1), "break")[1])
+        for seq, fn in self._both:
+            t.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
+
+    def make_text(self):
+        t = tk.Text(self.body, wrap="none", undo=True, maxundo=-1, autoseparators=True, font=self.font,
+                    bg=C["bg"], fg=C["text"], insertbackground="#ffffff", selectbackground=C["sel"],
+                    selectforeground="#ffffff", inactiveselectbackground="#3a3d41", bd=0, highlightthickness=0,
+                    padx=8, pady=4, tabs=(self.font.measure(" " * 4),))
+
+        def ysc(a, b):
+            if self.doc.text is t:
+                self.vs.set(a, b)
+                self.redraw_lnums()
+
+        def xsc(a, b):
+            if self.doc.text is t:
+                self.hs.set(a, b)
+        t.config(yscrollcommand=ysc, xscrollcommand=xsc)
+        t.tag_configure("curline", background="#20242c")
+        t.tag_configure("errline", background="#2c1a1a")
+        t.tag_configure("stepline", background="#26405f")
+        t.tag_configure("findmatch", background="#4d4420")
+        t.tag_configure("bmatch", background="#3b4a66")
+        for k, col in SYN.items():
+            t.tag_configure("syn_" + k, foreground=col)
+        t.tag_configure("syn_c", foreground=SYN["c"])
+        t.tag_configure("errrange", background="#6a2222", underline=True)
+        t.tag_raise("sel")
+        if self._keys_ready:
+            self.bind_text(t)
+        return t
+
+    def show_text(self, t):
+        self.vs.config(command=t.yview)
+        self.hs.config(command=t.xview)
+        t.pack(side="left", fill="both", expand=True)
+        self.vs.set(*t.yview())
+        self.hs.set(*t.xview())
+
+    def doc_name(self, d):
+        return os.path.basename(d.path) if d.path else "Untitled"
+
+    def is_pristine(self, d):
+        return d.path is None and not d.dirty and d.text.get("1.0", "end-1c") in ("", STARTER)
+
+    def new_doc(self, src, path=None):
+        d = Doc()
+        d.path = path
+        d.text = self.make_text()
+        d.text.insert("1.0", src)
+        d.text.edit_reset()
+        d.text.edit_modified(False)
+        self.docs.append(d)
+        self.switch_to(d)
+        self.highlight()
+        self.live_check()
+        d.text.mark_set("insert", "1.0")
+        self.update_cursor()
+        self.update_title()
+        return d
+
+    def switch_to(self, d):
+        if d is self.doc and d.text.winfo_ismapped():
+            return
+        self.exit_step()
+        self.ac_hide()
+        if self._hl_job or self._chk_job:
+            for job in (self._hl_job, self._chk_job):
+                if job:
+                    self.root.after_cancel(job)
+            self._hl_job = self._chk_job = None
+            self.highlight()
+            self.live_check()
+        old = self.doc.text
+        self.doc = d
+        if old is not d.text:
+            old.pack_forget()
+        self.show_text(d.text)
+        d.text.focus_set()
+        self.mark_error()
+        self.update_cursor()
+        self.update_title()
+        if self._find_open:
+            self.find_changed()
+
+    def cycle_tab(self, step):
+        if len(self.docs) > 1:
+            i = self.docs.index(self.doc)
+            self.switch_to(self.docs[(i + step) % len(self.docs)])
+
+    def close_tab(self, d=None):
+        if not isinstance(d, Doc):
+            d = self.doc
+        if d.dirty:
+            self.switch_to(d)
+            ans = messagebox.askyesnocancel(APP, f"Save changes to {self.doc_name(d)}?")
+            if ans is None or (ans and not self.save()):
+                return False
+        if len(self.docs) == 1:
+            self.new_doc(STARTER)
+        elif d is self.doc:
+            i = self.docs.index(d)
+            self.switch_to(self.docs[i + 1] if i + 1 < len(self.docs) else self.docs[i - 1])
+        self.docs.remove(d)
+        d.text.destroy()
+        self._tab_sig = None
+        self.refresh_tabs()
+        return True
+
+    def maybe_save_all(self):
+        for d in list(self.docs):
+            if d.dirty:
+                self.switch_to(d)
+                ans = messagebox.askyesnocancel(APP, f"Save changes to {self.doc_name(d)}?")
+                if ans is None or (ans and not self.save()):
+                    return False
+        return True
+
+    def refresh_tabs(self):
+        sig = tuple((id(d), self.doc_name(d), d.dirty, d is self.doc) for d in self.docs)
+        if sig == self._tab_sig:
+            return
+        self._tab_sig = sig
+        bar = self.tabbar
+        for w in bar.winfo_children():
+            w.destroy()
+        for d in self.docs:
+            cur = d is self.doc
+            bg = C["bg"] if cur else C["chrome"]
+            fr = tk.Frame(bar, bg=bg, cursor="hand2")
+            fr.pack(side="left", padx=(0, 1))
+            tk.Frame(fr, height=2, bg=C["accent"] if cur else bg).pack(side="bottom", fill="x")
+            lab = tk.Label(fr, text=("\u25CF " if d.dirty else "") + self.doc_name(d), bg=bg,
+                           fg=C["text"] if cur else C["dim"], font=self.ui_font, padx=12, pady=6)
+            lab.pack(side="left")
+            x = tk.Label(fr, text="\u2715", bg=bg, fg=C["dim"], font=self.ui_font, padx=6)
+            x.pack(side="left", padx=(0, 4))
+            for w in (fr, lab):
+                w.bind("<Button-1>", lambda e, d=d: self.switch_to(d))
+                w.bind("<ButtonRelease-2>", lambda e, d=d: self.close_tab(d))
+            x.bind("<Button-1>", lambda e, d=d: self.close_tab(d))
+            x.bind("<Enter>", lambda e, x=x: x.config(fg=C["err"]))
+            x.bind("<Leave>", lambda e, x=x: x.config(fg=C["dim"]))
+        plus = tk.Label(bar, text="+", bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=12, pady=6, cursor="hand2")
+        plus.pack(side="left")
+        plus.bind("<Button-1>", lambda e: self.new_file())
+
+    def zoom(self, d):
+        self.font.configure(size=min(32, max(8, self.font.cget("size") + d)))
+        self.apply_font()
+        self.redraw_lnums()
+
+    def on_return(self, e):
+        if self._ac_on:
+            self.ac_accept()
+            return "break"
+        t = self.text
+        if t.tag_ranges("sel"):
+            t.delete("sel.first", "sel.last")
+        line = t.get("insert linestart", "insert")
+        indent = re.match(r"[ \t]*", line).group(0)
+        code = re.sub(r"#.*$", "", line).rstrip()
+        if code.endswith(":"):
+            indent += "    "
+        elif (re.match(r"\s*(pass|break|continue|return\b.*|raise\b.*)$", code)
+              and not re.search(r"[(\[{,\\]$", code) and len(indent) >= 4):
+            indent = indent[:-4]
+        t.insert("insert", "\n" + indent)
+        t.see("insert")
+        return "break"
+
+    def sel_lines(self):
+        t = self.text
+        if t.tag_ranges("sel"):
+            a, b = t.index("sel.first"), t.index("sel.last")
+            la, lb = int(a.split(".")[0]), int(b.split(".")[0])
+            if b.endswith(".0") and lb > la:
+                lb -= 1
+            return la, lb, True
+        ln = int(t.index("insert").split(".")[0])
+        return ln, ln, False
+
+    def on_tab(self, e):
+        if self._ac_on:
+            self.ac_accept()
+            return "break"
+        t = self.text
+        la, lb, has_sel = self.sel_lines()
+        if has_sel and la != lb:
+            for ln in range(la, lb + 1):
+                if t.get(f"{ln}.0", f"{ln}.end"):
+                    t.insert(f"{ln}.0", "    ")
+            return "break"
+        if has_sel:
+            t.delete("sel.first", "sel.last")
+        col = int(t.index("insert").split(".")[1])
+        t.insert("insert", " " * (4 - col % 4))
+        return "break"
+
+    def on_shift_tab(self, e):
+        t = self.text
+        la, lb, _ = self.sel_lines()
+        for ln in range(la, lb + 1):
+            m = re.match(r"( {1,4}|\t)", t.get(f"{ln}.0", f"{ln}.end"))
+            if m:
+                t.delete(f"{ln}.0", f"{ln}.{len(m.group(0))}")
+        return "break"
+
+    def on_backspace(self, e):
+        t = self.text
+        if t.tag_ranges("sel"):
+            return None
+        pre = t.get("insert linestart", "insert")
+        if len(pre) > 1 and set(pre) == {" "}:
+            k = len(pre) % 4 or 4
+            t.delete(f"insert-{k}c", "insert")
+            return "break"
+        prev, nxt = t.get("insert-1c", "insert"), t.get("insert", "insert+1c")
+        if prev and prev in PAIRS and PAIRS[prev] == nxt:
+            t.delete("insert-1c", "insert+1c")
+            return "break"
+        return None
+
+    def on_keypress(self, e):
+        ch = e.char
+        if not ch or len(ch) != 1 or ch < " " or (e.state & 0x4):
+            return None
+        t = self.text
+        nxt = t.get("insert", "insert+1c")
+        if ch in CLOSERS and nxt == ch and not t.tag_ranges("sel"):
+            t.mark_set("insert", "insert+1c")
+            return "break"
+        if ch in PAIRS:
+            if t.tag_ranges("sel"):
+                s = t.get("sel.first", "sel.last")
+                t.delete("sel.first", "sel.last")
+                t.insert("insert", ch + s + PAIRS[ch])
+                return "break"
+            prev = t.get("insert-1c", "insert")
+            quote = ch in "\"'"
+            if quote and (re.match(r"\w", prev or " ") or re.match(r"\w", nxt or " ") or prev == ch):
+                return None
+            if not quote and nxt and not re.match(r"[\s)\]}:,]", nxt):
+                return None
+            t.insert("insert", ch + PAIRS[ch])
+            t.mark_set("insert", "insert-1c")
+            return "break"
+        return None
+
+    def build_find_bar(self, left):
+        FB = C["panel"]
+        f = self.ui_font
+        fb = tk.Frame(left, bg=FB)
+        self.find_bar = fb
+
+        def ent(w):
+            return tk.Entry(fb, width=w, bg=C["bg"], fg=C["text"], insertbackground="#fff", relief="flat",
+                            highlightthickness=1, highlightbackground=C["line"], highlightcolor=C["accent"],
+                            font=self.font)
+
+        def fbtn(text, cmd):
+            b = tk.Button(fb, text=text, command=cmd, bd=0, relief="flat", padx=9, pady=2, bg="#303642",
+                          fg=C["text"], activebackground="#3b4252", activeforeground="#fff", cursor="hand2", font=f)
+            return b
+        tk.Label(fb, text="Find", bg=FB, fg=C["dim"], font=f).pack(side="left", padx=(12, 4), pady=7)
+        self.find_e = ent(18)
+        self.find_e.pack(side="left", ipady=2)
+        fbtn("\u25B2", lambda: self.find_next(-1)).pack(side="left", padx=(6, 2))
+        fbtn("\u25BC", lambda: self.find_next(1)).pack(side="left", padx=2)
+        tk.Label(fb, text="Replace", bg=FB, fg=C["dim"], font=f).pack(side="left", padx=(14, 4))
+        self.repl_e = ent(16)
+        self.repl_e.pack(side="left", ipady=2)
+        fbtn("Replace", self.replace_one).pack(side="left", padx=(6, 2))
+        fbtn("All", self.replace_all).pack(side="left", padx=2)
+        self.find_count = tk.Label(fb, text="", bg=FB, fg=C["dim"], font=f)
+        self.find_count.pack(side="left", padx=10)
+        x = tk.Label(fb, text="\u2715", bg=FB, fg=C["dim"], cursor="hand2", padx=12, font=f)
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda e: self.close_find())
+        self.find_e.bind("<Return>", lambda e: (self.find_next(1), "break")[1])
+        self.find_e.bind("<Shift-Return>", lambda e: (self.find_next(-1), "break")[1])
+        self.find_e.bind("<KeyRelease>", self.find_changed)
+        self.repl_e.bind("<Return>", lambda e: (self.replace_one(), "break")[1])
+        for w in (self.find_e, self.repl_e):
+            w.bind("<Escape>", lambda e: (self.close_find(), "break")[1])
+
+    def open_find(self, replace=False):
+        t = self.text
+        if not self._find_open:
+            self.find_bar.pack(side="top", fill="x", before=t.master)
+            self._find_open = True
+        if t.tag_ranges("sel"):
+            sel = t.get("sel.first", "sel.last")
+            if sel and "\n" not in sel:
+                self.find_e.delete(0, "end")
+                self.find_e.insert(0, sel)
+        (self.repl_e if replace else self.find_e).focus_set()
+        self.find_e.select_range(0, "end")
+        self.find_changed()
+
+    def close_find(self):
+        if self._find_open:
+            self.find_bar.pack_forget()
+            self._find_open = False
+        self.text.tag_remove("findmatch", "1.0", "end")
+        self.text.focus_set()
+
+    def find_changed(self, e=None):
+        if e is not None and e.keysym in ("Return", "Escape", "Tab", "Shift_L", "Shift_R"):
+            return
+        t = self.text
+        t.tag_remove("findmatch", "1.0", "end")
+        q = self.find_e.get()
+        if not q:
+            self.find_count.config(text="")
+            return
+        n, idx = 0, "1.0"
+        while n < 2000:
+            idx = t.search(q, idx, "end", nocase=True)
+            if not idx:
+                break
+            end = f"{idx}+{len(q)}c"
+            t.tag_add("findmatch", idx, end)
+            idx = end
+            n += 1
+        self.find_count.config(text=("No matches" if n == 0 else f"{n}{'+' if n >= 2000 else ''} match{'es' if n != 1 else ''}"))
+
+    def find_next(self, d=1):
+        q = self.find_e.get()
+        if not q:
+            return
+        t = self.text
+        fwd = d > 0
+        start = t.index(("sel.last" if fwd else "sel.first") if t.tag_ranges("sel") else "insert")
+        idx = t.search(q, start, "end" if fwd else "1.0", nocase=True, backwards=not fwd)
+        if not idx:
+            idx = t.search(q, "1.0" if fwd else "end", "end" if fwd else "1.0", nocase=True, backwards=not fwd)
+        if not idx:
+            self.find_count.config(text="No matches")
+            return
+        end = f"{idx}+{len(q)}c"
+        t.tag_remove("sel", "1.0", "end")
+        t.tag_add("sel", idx, end)
+        t.mark_set("insert", end if fwd else idx)
+        t.see(idx)
+        self.update_cursor()
+
+    def replace_one(self):
+        q, r = self.find_e.get(), self.repl_e.get()
+        if not q:
+            return
+        t = self.text
+        if t.tag_ranges("sel") and t.get("sel.first", "sel.last").lower() == q.lower():
+            a = t.index("sel.first")
+            t.delete("sel.first", "sel.last")
+            t.insert(a, r)
+            t.mark_set("insert", f"{a}+{len(r)}c")
+            t.tag_remove("sel", "1.0", "end")
+        self.find_next(1)
+        self.find_changed()
+
+    def replace_all(self):
+        q, r = self.find_e.get(), self.repl_e.get()
+        if not q:
+            return
+        old = self.get_src()
+        new, n = re.subn(re.escape(q), lambda m: r, old, flags=re.I)
+        if n:
+            self.replace_buffer(old, new)
+        self.find_changed()
+        self.find_count.config(text=f"Replaced {n}")
+
+    def match_bracket(self):
+        t = self.text
+        t.tag_remove("bmatch", "1.0", "end")
+        if t.tag_ranges("sel"):
+            return
+        pair = {"(": ")", "[": "]", "{": "}"}
+        rev = {v: k for k, v in pair.items()}
+        for where in ("insert", "insert-1c"):
+            ch = t.get(where, where + "+1c")
+            if ch in pair or ch in rev:
+                break
+        else:
+            return
+        idx = t.index(where)
+        if {"syn_s", "syn_c"} & set(t.tag_names(idx)):
+            return
+        fwd = ch in pair
+        op, cl = (ch, pair[ch]) if fwd else (rev[ch], ch)
+        depth, found = 0, None
+        if fwd:
+            seg = t.get(f"{idx}+1c", f"{idx}+4001c")
+            walk = ((i, c, f"{idx}+{i}c") for i, c in enumerate(seg, 1))
+        else:
+            seg = t.get(f"{idx}-4000c", idx)
+            walk = ((i, seg[i], f"{idx}-{len(seg) - i}c") for i in range(len(seg) - 1, -1, -1))
+        for _, c, pos in walk:
+            if c != op and c != cl:
+                continue
+            if {"syn_s", "syn_c"} & set(t.tag_names(pos)):
+                continue
+            depth += 1 if c == (op if fwd else cl) else -1
+            if depth < 0:
+                found = pos
+                break
+        if found:
+            t.tag_add("bmatch", idx, idx + "+1c")
+            t.tag_add("bmatch", found, found + "+1c")
+            t.tag_raise("sel")
+
+    def build_ac(self):
+        self.ac = tk.Listbox(self.body.master, height=1, bg=C["panel"], fg=C["text"], selectbackground=C["accent"],
+                             selectforeground="#fff", activestyle="none", bd=0, highlightthickness=1,
+                             highlightbackground=C["line"], font=self.font, exportselection=False, takefocus=0)
+        self.ac.bind("<ButtonRelease-1>", lambda e: (self.ac_accept(), "break")[1])
+
+    def ac_candidates(self):
+        t = self.text
+        if {"syn_s", "syn_c"} & set(t.tag_names("insert-1c")):
+            return None
+        line = t.get("insert linestart", "insert")
+        m = re.search(r"([A-Za-z_]\w*)\.(\w*)$", line)
+        if m:
+            mod, pre = m.groups()
+            if mod in SAFE_MODULES and re.search(r"(?m)^\s*import\s+[^\n#]*\b%s\b" % re.escape(mod), self.get_src()):
+                try:
+                    names = [n for n in dir(__import__(mod)) if not n.startswith("_")]
+                except Exception:
+                    return None
+                c = sorted(n for n in names if n.startswith(pre) and n != pre)
+                return (pre, c[:60]) if c else None
+            return None
+        m = re.search(r"([A-Za-z_]\w*)$", line)
+        if not m or len(m.group(1)) < 2:
+            return None
+        pre = m.group(1)
+        pool = AC_BASE | set(re.findall(r"\b[A-Za-z_]\w{2,}\b", self.get_src()))
+        c = sorted((n for n in pool if n.startswith(pre) and n != pre), key=lambda n: (n.lower(), n))
+        return (pre, c[:60]) if c else None
+
+    def on_ac_key(self, e):
+        ks = e.keysym
+        if ks in ("Up", "Down", "Return", "Tab", "ISO_Left_Tab", "Escape", "Shift_L", "Shift_R", "Control_L",
+                  "Control_R", "Alt_L", "Alt_R", "Caps_Lock"):
+            return
+        if (e.state & 0x4) or ks in ("Left", "Right", "Home", "End", "Prior", "Next") or self.stepping:
+            self.ac_hide()
+            return
+        res = self.ac_candidates()
+        if not res:
+            self.ac_hide()
+            return
+        self.ac_show(*res)
+
+    def ac_show(self, pre, cands):
+        ac, t = self.ac, self.text
+        bb = t.bbox("insert")
+        if not bb:
+            self.ac_hide()
+            return
+        ac.delete(0, "end")
+        for c in cands:
+            ac.insert("end", c)
+        ac.config(height=min(8, len(cands)), width=max(14, max(len(c) for c in cands) + 2))
+        ac.selection_clear(0, "end")
+        ac.selection_set(0)
+        ac.activate(0)
+        ac.see(0)
+        x, y, w, h = bb
+        ac.update_idletasks()
+        y2 = y + h + 2
+        if y2 + ac.winfo_reqheight() > t.winfo_height():
+            y2 = max(0, y - ac.winfo_reqheight() - 2)
+        ac.place(in_=t, x=max(0, x - len(pre) * self.font.measure("0")), y=y2)
+        ac.lift()
+        self._ac_pre, self._ac_on = pre, True
+
+    def ac_hide(self):
+        if self._ac_on:
+            self.ac.place_forget()
+            self._ac_on = False
+
+    def ac_nav(self, d):
+        if not self._ac_on:
+            return None
+        ac = self.ac
+        n = ac.size()
+        cur = ac.curselection()
+        i = ((cur[0] if cur else 0) + d) % n
+        ac.selection_clear(0, "end")
+        ac.selection_set(i)
+        ac.activate(i)
+        ac.see(i)
+        return "break"
+
+    def ac_accept(self):
+        ac, t = self.ac, self.text
+        cur = ac.curselection()
+        if cur:
+            word = ac.get(cur[0])
+            pre = self._ac_pre
+            t.delete(f"insert-{len(pre)}c", "insert")
+            t.insert("insert", word)
+        self.ac_hide()
+        t.focus_set()
+
+    def on_text_escape(self, e):
+        if self._ac_on:
+            self.ac_hide()
+            return "break"
+        return None
+
+    def open_palette(self):
+        r = self.root
+        cmds = [("Run", "F5", self.run), ("Stop", "Shift+F5", self.stop),
+                ("Step through", "F8", self.start_step), ("Save", "Ctrl+S", self.save),
+                ("Save as\u2026", "Ctrl+Shift+S", self.save_as), ("Open file\u2026", "Ctrl+O", self.open_dialog),
+                ("New file", "Ctrl+N", self.new_file), ("Find", "Ctrl+F", self.open_find),
+                ("Find and replace", "Ctrl+H", lambda: self.open_find(True)),
+                ("Toggle comment", "Ctrl+/", self.toggle_comment),
+                ("Zoom in", "Ctrl++", lambda: self.zoom(1)), ("Zoom out", "Ctrl+-", lambda: self.zoom(-1)),
+                ("Clear output", "", self.clear_out)]
+        cmds += [("Example: " + n, "", lambda c=c: self.load_example(c)) for n, c in EXAMPLES]
+        win = tk.Toplevel(r)
+        win.overrideredirect(True)
+        win.configure(bg=C["accent"])
+        w = 540
+        win.geometry(f"{w}x320+{r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2)}+{r.winfo_rooty() + 70}")
+        inner = tk.Frame(win, bg=C["panel"])
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        ent = tk.Entry(inner, bg=C["bg"], fg=C["text"], insertbackground="#fff", relief="flat", font=self.font,
+                       highlightthickness=0)
+        ent.pack(fill="x", padx=10, pady=10, ipady=6)
+        lb = tk.Listbox(inner, bg=C["panel"], fg=C["text"], selectbackground=C["accent"], selectforeground="#fff",
+                        activestyle="none", bd=0, highlightthickness=0, font=self.ui_font, exportselection=False)
+        lb.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        shown = []
+
+        def close(e=None):
+            try:
+                win.destroy()
+            except tk.TclError:
+                return
+            self.text.focus_set()
+
+        def refresh(e=None):
+            words = ent.get().lower().split()
+            lb.delete(0, "end")
+            shown.clear()
+            for name, key, fn in cmds:
+                if all(x in name.lower() for x in words):
+                    shown.append(fn)
+                    lb.insert("end", name + (f"        {key}" if key else ""))
+            if shown:
+                lb.selection_set(0)
+
+        def go(e=None):
+            sel = lb.curselection()
+            if sel:
+                fn = shown[sel[0]]
+                close()
+                r.after(10, fn)
+            return "break"
+
+        def move(d):
+            if not shown:
+                return "break"
+            cur = lb.curselection()
+            i = ((cur[0] if cur else 0) + d) % len(shown)
+            lb.selection_clear(0, "end")
+            lb.selection_set(i)
+            lb.see(i)
+            return "break"
+
+        def focus_lost(e):
+            def chk():
+                try:
+                    f = win.focus_get()
+                except (tk.TclError, KeyError):
+                    f = None
+                if f is None or not str(f).startswith(str(win)):
+                    close()
+            win.after(150, chk)
+        refresh()
+        ent.bind("<KeyRelease>", lambda e: refresh() if e.keysym not in ("Up", "Down", "Return", "Escape") else None)
+        ent.bind("<Return>", go)
+        ent.bind("<Escape>", lambda e: (close(), "break")[1])
+        ent.bind("<Up>", lambda e: move(-1))
+        ent.bind("<Down>", lambda e: move(1))
+        ent.bind("<FocusOut>", focus_lost)
+        lb.bind("<Double-Button-1>", go)
+        win.update_idletasks()
+        ent.focus_force()
+
+    def toggle_comment(self, e=None):
+        t = self.text
+        la, lb, _ = self.sel_lines()
+        lines = [t.get(f"{n}.0", f"{n}.end") for n in range(la, lb + 1)]
+        nonblank = [l for l in lines if l.strip()]
+        uncomment = bool(nonblank) and all(l.lstrip().startswith("#") for l in nonblank)
+        for n, l in zip(range(la, lb + 1), lines):
+            if not l.strip():
+                continue
+            if uncomment:
+                new = re.sub(r"^(\s*)# ?", r"\1", l, count=1)
+            else:
+                ind = len(l) - len(l.lstrip())
+                new = l[:ind] + "# " + l[ind:]
+            t.delete(f"{n}.0", f"{n}.end")
+            t.insert(f"{n}.0", new)
+        return "break"
+
+    def on_modified(self, e=None):
+        if not self.text.edit_modified():
+            return
+        self.text.edit_modified(False)
+        self.exit_step()
+        self.dirty = True
+        self.run_diag = None
+        self.update_title()
+        for job in (self._hl_job, self._chk_job):
+            if job:
+                self.root.after_cancel(job)
+        self._hl_job = self.root.after(40, self.highlight)
+        self._chk_job = self.root.after(350, self.live_check)
+        self.update_cursor()
+
+    def get_src(self):
+        return self.text.get("1.0", "end-1c")
+
+    def highlight(self):
+        self._hl_job = None
+        t = self.text
+        src = self.get_src()
+        starts = [0] + [m.end() for m in re.finditer("\n", src)]
+
+        def ix(o):
+            ln = bisect.bisect_right(starts, o) - 1
+            return f"{ln + 1}.{o - starts[ln]}"
+
+        buckets = {}
+        for tag, s, e in tokenize(src):
+            buckets.setdefault(tag, []).extend((ix(s), ix(e)))
+        for k in SYN:
+            t.tag_remove("syn_" + k, "1.0", "end")
+        for tag, rng in buckets.items():
+            for i in range(0, len(rng), 800):
+                t.tag_add("syn_" + tag, *rng[i:i + 800])
+        self.mark_error()
+        self.redraw_lnums()
+
+    def live_check(self):
+        self._chk_job = None
+        src = self.get_src()
+        self._diag_src = src
+        d = check_syntax(src)
+        self.diags = [d] if d else static_check(src, self.same_py)
+        self.mark_error()
+        self.update_problem()
+        self.redraw_lnums()
+
+    def all_diags(self):
+        out = list(self.diags)
+        r = self.run_diag
+        if r and all(d["line"] != r["line"] for d in out):
+            out.append(r)
+        return sorted(out, key=lambda d: (d["line"], d.get("col") or 0))
+
+    def mark_error(self):
+        t = self.text
+        t.tag_remove("errline", "1.0", "end")
+        t.tag_remove("errrange", "1.0", "end")
+        last = int(t.index("end-1c").split(".")[0])
+        for d in self.all_diags():
+            ln = min(max(d["line"], 1), last)
+            t.tag_add("errline", f"{ln}.0", f"{ln}.0 lineend+1c")
+            text = t.get(f"{ln}.0", f"{ln}.end")
+            n = len(text)
+            if d.get("col"):
+                c0 = max(0, d["col"] - 1)
+                c1 = n if d.get("end_line", ln) != d["line"] else max(c0 + 1, d.get("end_col", c0 + 2) - 1)
+                if c0 >= n:
+                    c0, c1 = max(0, n - 1), n
+            else:
+                c0, c1 = len(text) - len(text.lstrip()), n
+            c1 = min(c1, n)
+            if c1 > c0:
+                t.tag_add("errrange", f"{ln}.{c0}", f"{ln}.{c1}")
+        t.tag_raise("errrange")
+        t.tag_raise("sel")
+
+    def caret_line(self):
+        return int(self.text.index("insert").split(".")[0])
+
+    def update_problem(self):
+        ds = self.all_diags()
+        if not ds:
+            self.shown = None
+            self._cur_diag = None
+            if self._problem_shown:
+                self.problem.pack_forget()
+                self._problem_shown = False
+            self.st_problem.config(text="No problems")
+            return
+        cur = self.caret_line()
+        i = next((k for k, d in enumerate(ds) if d["line"] == cur), 0)
+        self.shown = i
+        d = ds[i]
+        self._cur_diag = d
+        col = d.get("col")
+        where = f"Ln {d['line']}" + (f", Col {col}" if col else "")
+        self.pb_title.config(text=f"\u2715  {d['name']}: {d['msg']}      ({where})")
+        why, how = explain(d)
+        self.pb_text.config(text=f"Why: {why}\nHow to fix: {how}")
+        fx = self.fix_for(d)
+        self.pb_fix.pack_forget()
+        self.pb_next.pack_forget()
+        if fx:
+            self.pb_fix.config(text="\u2713  Fix: " + fx["desc"])
+            self.pb_fix.pack(side="left", padx=(0, 8))
+        if len(ds) > 1:
+            self.pb_next.config(text=f"Next problem \u25B8   ({len(ds)} found)")
+            self.pb_next.pack(side="left")
+        if not self._problem_shown:
+            self.problem.pack(**self.problem_pack, before=self.text.master)
+            self._problem_shown = True
+        n = len(ds)
+        self.st_problem.config(text=f"\u2715 {n} problem{'s' if n != 1 else ''}: {d['name']} on line {d['line']}")
+
+    def fix_for(self, d):
+        if d is None or self.stepping or self._tracing:
+            return None
+        src = self.get_src()
+        base = self._diag_src if any(d is x for x in self.diags) else self.run_src
+        if src != base:
+            return None
+        key = (d["name"], d["msg"], d["line"], d.get("col"), d.get("end_col"), hash(src))
+        if key not in self._fx_cache:
+            if len(self._fx_cache) > 60:
+                self._fx_cache.clear()
+            self._fx_cache[key] = make_fix(src, d)
+        fx = self._fx_cache[key]
+        return fx if fx and fx["edits"] else None
+
+    def apply_fix(self):
+        fx = self.fix_for(self._cur_diag)
+        if not fx:
+            self.root.bell()
+            return
+        old = self.get_src()
+        new = apply_edits(old, fx["edits"])
+        if new == old:
+            self.root.bell()
+            return
+        self.replace_buffer(old, new)
+
+    def replace_buffer(self, old, new):
+        t = self.text
+        n = min(len(old), len(new))
+        a = 0
+        while a < n and old[a] == new[a]:
+            a += 1
+        b = 0
+        while b < n - a and old[len(old) - 1 - b] == new[len(new) - 1 - b]:
+            b += 1
+
+        def ix(starts, off):
+            ln = bisect.bisect_right(starts, off) - 1
+            return f"{ln + 1}.{off - starts[ln]}"
+        os_, ns = line_starts(old), line_starts(new)
+        i0, i1 = ix(os_, a), ix(os_, len(old) - b)
+        mid = new[a:len(new) - b]
+        t.config(autoseparators=False)
+        t.edit_separator()
+        if i1 != i0:
+            t.delete(i0, i1)
+        if mid:
+            t.insert(i0, mid)
+        t.edit_separator()
+        t.config(autoseparators=True)
+        t.mark_set("insert", ix(ns, a + len(mid)))
+        t.see("insert")
+        t.focus_set()
+        self.update_cursor()
+
+    def goto_diag(self):
+        ds = self.all_diags()
+        if not ds:
+            return
+        cur = self.caret_line()
+        i = self.shown if self.shown is not None and self.shown < len(ds) else 0
+        for _ in range(len(ds)):
+            if ds[i]["line"] != cur:
+                break
+            i = (i + 1) % len(ds)
+        d = ds[i]
+        self.goto_line(d["line"], d.get("col") or 1)
+
+    def goto_line(self, line, col=1):
+        t = self.text
+        last = int(t.index("end-1c").split(".")[0])
+        line = min(max(line, 1), last)
+        t.focus_set()
+        t.mark_set("insert", f"{line}.{max(col - 1, 0)}")
+        t.see("insert")
+        self.update_cursor()
+
+    def update_cursor(self):
+        t = self.text
+        t.tag_remove("curline", "1.0", "end")
+        if not t.tag_ranges("sel"):
+            t.tag_add("curline", "insert linestart", "insert lineend+1c")
+        ln, col = t.index("insert").split(".")
+        self.st_pos.config(text=f"Ln {ln}, Col {int(col) + 1}")
+        self.update_problem()
+        self.match_bracket()
+        self.redraw_lnums()
+
+    def redraw_lnums(self):
+        c, t = self.lnums, self.text
+        c.delete("all")
+        cur = int(t.index("insert").split(".")[0])
+        errlines = {d["line"] for d in self.all_diags()}
+        i = t.index("@0,0")
+        prev = None
+        while i != prev:
+            info = t.dlineinfo(i)
+            if info is None:
+                break
+            y = info[1]
+            n = int(i.split(".")[0])
+            color = "#ff8b8b" if n in errlines else ("#c6c6c6" if n == cur else C["gutter"])
+            c.create_text(50, y + 1, anchor="ne", text=str(n), fill=color, font=self.font)
+            r = info[3] // 2 + y
+            if n in errlines:
+                c.create_oval(10, r - 4, 18, r + 4, fill=C["err"], outline="")
+            if self.stepping and n == self.step_line:
+                c.create_polygon(6, r - 6, 6, r + 6, 17, r, fill="#ffd166", outline="")
+            prev = i
+            i = t.index(f"{i}+1line")
+
+    def update_title(self):
+        name = os.path.basename(self.path) if self.path else "Untitled"
+        mark = "\u25CF " if self.dirty else ""
+        self.root.title(f"{mark}{name} \u2014 {APP}")
+        self.title_lbl.config(text=self.path or "Untitled (runs as main.py)")
+        self.refresh_tabs()
+
+    def set_text(self, s, path=None):
+        self.exit_step()
+        t = self.text
+        t.delete("1.0", "end")
+        t.insert("1.0", s)
+        t.edit_reset()
+        t.edit_modified(False)
+        self.path = path
+        self.dirty = False
+        self.diags = []
+        self.run_diag = None
+        self.highlight()
+        self.live_check()
+        t.mark_set("insert", "1.0")
+        t.see("1.0")
+        self.update_cursor()
+        self.update_title()
+
+    def new_file(self):
+        self.new_doc(STARTER)
+
+    def load_example(self, code):
+        if self.is_pristine(self.doc):
+            self.set_text(code)
+        else:
+            self.new_doc(code)
+
+    def open_dialog(self):
+        ps = filedialog.askopenfilenames(filetypes=[("Python files", "*.py *.pyw"), ("All files", "*.*")])
+        if isinstance(ps, str):
+            ps = self.root.tk.splitlist(ps)
+        for p in ps:
+            self.open_path(p)
+
+    def open_path(self, p):
+        p = os.path.abspath(p)
+        for d in self.docs:
+            if d.path and os.path.normcase(d.path) == os.path.normcase(p):
+                self.switch_to(d)
+                return
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                s = f.read()
+        except (OSError, UnicodeDecodeError) as ex:
+            messagebox.showerror(APP, f"Could not open file:\n{ex}")
+            return
+        s = s.replace("\r\n", "\n")
+        if self.is_pristine(self.doc):
+            self.set_text(s, p)
+        else:
+            self.new_doc(s, p)
+
+    def save(self):
+        if not self.path:
+            return self.save_as()
+        return self.write_file(self.path)
+
+    def save_as(self):
+        p = filedialog.asksaveasfilename(defaultextension=".py", filetypes=[("Python files", "*.py"), ("All files", "*.*")])
+        if not p:
+            return False
+        if self.write_file(p):
+            self.path = os.path.abspath(p)
+            self.update_title()
+            return True
+        return False
+
+    def write_file(self, p):
+        try:
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(self.get_src() + "\n")
+        except OSError as ex:
+            messagebox.showerror(APP, f"Could not save file:\n{ex}")
+            return False
+        self.dirty = False
+        self.update_title()
+        return True
+
+    def detect_version(self):
+        v = ""
+        self.py = find_python()
+        if self.py:
+            try:
+                if self.py == sys.executable:
+                    v = ".".join(map(str, sys.version_info[:3]))
+                else:
+                    r = subprocess.run([self.py, "-c", "import sys;print('.'.join(map(str,sys.version_info[:3])))"],
+                                       capture_output=True, text=True, timeout=10,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    v = r.stdout.strip()
+                try:
+                    self.same_py = tuple(int(x) for x in v.split(".")[:2]) == tuple(sys.version_info[:2])
+                except ValueError:
+                    self.same_py = False
+                if getattr(sys, "frozen", False) and os.path.normcase(self.py) == os.path.normcase(bundled_python()):
+                    v += " (bundled)"
+            except Exception:
+                pass
+        self.py_version = v
+        self._ver = v or "-"
+
+    def child_env(self):
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+        if getattr(sys, "frozen", False):
+            for k in [k for k in env if k.startswith("_PYI") or k in ("PYTHONHOME", "PYTHONPATH", "_MEIPASS2")]:
+                env.pop(k)
+        return env
+
+    def start_step(self):
+        if self.stepping:
+            self.step_by(1)
+            return
+        if self._tracing or (self.proc is not None and self.proc.poll() is None):
+            self.root.bell()
+            return
+        if self._det.is_alive():
+            self._det.join()
+        if not self.py:
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            return
+        src = self.get_src()
+        inputs = []
+        if re.search(r"\binput\s*\(", src):
+            ans = simpledialog.askstring(
+                APP, "This program asks for input.\n\nType your answers in the order it asks for them, "
+                     "separated by |\n(for example: Ana|25). Leave empty for none.", parent=self.root)
+            if ans is None:
+                return
+            inputs = ans.split("|") if ans != "" else []
+        if self.tmpdir is None:
+            self.tmpdir = tempfile.mkdtemp(prefix="pyide_")
+        script = os.path.join(self.tmpdir, "_step_src.py")
+        out_json = os.path.join(self.tmpdir, "_step_out.json")
+        with open(script, "w", encoding="utf-8", newline="\n") as f:
+            f.write(src + "\n")
+        folder = os.path.dirname(self.path) if self.path else self.tmpdir
+        display = os.path.basename(self.path) if self.path else "main.py"
+        self.script_name, self.script_dir = display, folder
+        self.step_src = src
+        self.trace_doc = self.doc
+        self.rid += 1
+        rid = self.rid
+        self._tracing = True
+        self.refresh_buttons()
+        self.st_problem.config(text="Recording the run\u2026")
+        env, py = self.child_env(), self.py
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        def worker():
+            try:
+                if os.path.exists(out_json):
+                    os.remove(out_json)
+                r = subprocess.run([py, "-c", TRACER_SRC, script, out_json, json.dumps(inputs), display],
+                                   cwd=folder, env=env, creationflags=flags, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
+                if os.path.exists(out_json):
+                    with open(out_json, encoding="utf-8") as fh:
+                        res = json.load(fh)
+                else:
+                    res = {"fail": "The program ended before the steps could be recorded.\n"
+                                   + r.stderr.decode("utf-8", "replace")[-500:]}
+            except subprocess.TimeoutExpired:
+                res = {"fail": "The program ran for more than 25 seconds, so recording was stopped "
+                               "(is something waiting or looping forever?)."}
+            except Exception as ex:
+                res = {"fail": f"Could not record the run: {ex}"}
+            self.q.put((rid, "trace", res))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def got_trace(self, res):
+        self._tracing = False
+        self.refresh_buttons()
+        if "fail" in res:
+            messagebox.showerror(APP, res["fail"])
+            self.update_problem()
+            return
+        if self.doc is not self.trace_doc or self.get_src() != self.step_src:
+            self.update_problem()
+            return
+        steps, err = res["steps"], res["error"]
+        if not steps:
+            self.clear_out()
+            if res["output"]:
+                self.out_write("out", res["output"])
+            if err:
+                self.out_write("err", err["text"])
+                self.run_src = self.step_src
+                self.run_diag = dict(name=err["name"], msg=err["msg"], line=err["line"], col=None)
+            else:
+                self.out_write("meta", "[Nothing to step through]\n")
+            self.mark_error()
+            self.update_problem()
+            self.redraw_lnums()
+            return
+        self.run_diag = None
+        self.trace = res
+        self.stepping = True
+        self.step_frame.pack(side="top", fill="x", after=self._head)
+        self.step_scale.config(to=max(2, len(steps)))
+        self.step_btn.config(text="Next step  (F8)")
+        self.mark_error()
+        self.update_problem()
+        self.step_to(0)
+
+    def _on_scale(self, v):
+        if not self._scale_busy and self.stepping:
+            self.stop_play()
+            self.step_to(int(float(v)) - 1)
+
+    def step_by(self, d, keep=False):
+        if not self.stepping:
+            return
+        if not keep:
+            self.stop_play()
+        self.step_to(self.step_i + d)
+
+    def step_to(self, i):
+        tr = self.trace
+        if not tr:
+            return
+        steps = tr["steps"]
+        n = len(steps)
+        i = max(0, min(n - 1, i))
+        self.step_i = i
+        s = steps[i]
+        self.step_line = s["line"]
+        self.step_lbl.config(text=f"Step {i + 1} of {n}")
+        self._scale_busy = True
+        self.step_scale.set(i + 1)
+        self._scale_busy = False
+        if s["ev"] == "end":
+            info = "Program finished \u2014 these are the final values."
+        elif s["ev"] == "return":
+            info = f"Line {s['line']}: {s['fn']}() is about to return {s.get('ret', 'None')}"
+        else:
+            info = f"Next line to run: {s['line']}"
+        if len(s["stack"]) > 1:
+            info += "\nCall stack:  " + "  \u203A  ".join(x[0] for x in s["stack"])
+        color = "#c9d4e0"
+        if i == n - 1 and tr["error"]:
+            e = tr["error"]
+            info += f"\n\u2715 The program stopped here:  {e['name']}: {e['msg']}"
+            color = "#ff9d9d"
+        elif i == n - 1 and tr["truncated"]:
+            info += "\nRecording stopped after 3000 steps (a long loop), so this is not the end of the program."
+        self.step_info.config(text=info, fg=color)
+        self.render_vars(i)
+        self.show_step_output(i)
+        t = self.text
+        t.tag_remove("stepline", "1.0", "end")
+        t.tag_add("stepline", f"{s['line']}.0", f"{s['line']}.0 lineend+1c")
+        t.see(f"{s['line']}.0")
+        self.redraw_lnums()
+
+    def render_vars(self, i):
+        steps = self.trace["steps"]
+        s = steps[i]
+        prev = steps[i - 1] if i else None
+        same = bool(prev) and prev["fn"] == s["fn"] and len(prev["stack"]) == len(s["stack"])
+        v = self.vars_txt
+        v.config(state="normal")
+        v.delete("1.0", "end")
+
+        def block(title, d, old):
+            v.insert("end", title + "\n", "h")
+            if not d:
+                v.insert("end", "  (none yet)\n", "dim")
+            for k, val in d.items():
+                changed = old is not None and old.get(k) != val
+                v.insert("end", "  " + k, "n")
+                v.insert("end", " = ", "dim")
+                v.insert("end", val, "chg" if changed else "v")
+                v.insert("end", "\n")
+        mod = s["fn"] == "<module>"
+        when = "final values" if s["ev"] == "end" else "before this line runs"
+        block(f"Variables ({when})" if mod else f"Variables in {s['fn']}() ({when})", s["vars"],
+              prev["vars"] if same else None)
+        if not mod and s.get("globals"):
+            v.insert("end", "\n")
+            block("Global variables", s["globals"], None)
+        if s["ev"] == "return":
+            v.insert("end", "\n  returns ", "dim")
+            v.insert("end", s.get("ret", "None"), "chg")
+            v.insert("end", "\n")
+        v.config(state="disabled")
+
+    def show_step_output(self, i):
+        tr = self.trace
+        self.clear_out()
+        text = tr["output"][:tr["steps"][i]["outlen"]]
+        if text:
+            self.out_write("out", text)
+        if i == len(tr["steps"]) - 1 and tr["error"]:
+            if text and not text.endswith("\n"):
+                self.out_write("out", "\n")
+            self.out_write("err", tr["error"]["text"])
+
+    def toggle_play(self):
+        if self._play_job:
+            self.stop_play()
+            return
+        if not self.stepping:
+            return
+        if self.step_i >= len(self.trace["steps"]) - 1:
+            self.step_to(0)
+        self.play_btn.config(text="\u23F8 Pause")
+        self._play_job = self.root.after(450, self._play_tick)
+
+    def _play_tick(self):
+        self._play_job = None
+        if not self.stepping:
+            return
+        self.step_by(1, keep=True)
+        if self.step_i < len(self.trace["steps"]) - 1:
+            self._play_job = self.root.after(450, self._play_tick)
+        else:
+            self.stop_play()
+
+    def stop_play(self):
+        if self._play_job:
+            self.root.after_cancel(self._play_job)
+            self._play_job = None
+        self.play_btn.config(text="\u25B6 Play")
+
+    def exit_step(self):
+        if not self.stepping:
+            return
+        self.stop_play()
+        self.stepping = False
+        self.trace = None
+        self.step_line = None
+        self.step_frame.pack_forget()
+        self.text.tag_remove("stepline", "1.0", "end")
+        self.step_btn.config(text="Step through  (F8)")
+        self.clear_out()
+        self.redraw_lnums()
+        self.update_problem()
+
+    def show_guide(self, page=0):
+        if self._guide is not None:
+            try:
+                self._guide.lift()
+                return
+            except tk.TclError:
+                self._guide = None
+        r = self.root
+        win = tk.Toplevel(r)
+        self._guide = win
+        win.title("Welcome to PyIDE")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        win.resizable(False, False)
+        w, h = 700, 480
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2)}"
+                     f"+{r.winfo_rooty() + max(0, (r.winfo_height() - h) // 2)}")
+        fam = self.ui_font.actual("family")
+        head = tk.Frame(win, bg=C["chrome"])
+        head.pack(fill="x")
+        if self.logo28:
+            tk.Label(head, image=self.logo28, bg=C["chrome"]).pack(side="left", padx=(18, 8), pady=14)
+        title = tk.Label(head, text="", bg=C["chrome"], fg=C["text"], font=(fam, 17, "bold"))
+        title.pack(side="left", pady=14)
+        body = tk.Label(win, text="", bg=C["bg"], fg=C["text"], font=(fam, 11), justify="left", anchor="nw",
+                        wraplength=w - 70)
+        body.pack(fill="x", padx=35, pady=(24, 10))
+        code = tk.Label(win, text="", bg=C["panel"], fg=SYN["s"], font=self.font, justify="left", anchor="w",
+                        padx=16, pady=12)
+        foot = tk.Frame(win, bg=C["chrome"])
+        foot.pack(side="bottom", fill="x")
+        dots = tk.Label(foot, text="", bg=C["chrome"], fg=C["accent"], font=(fam, 12))
+        dots.pack(side="left", padx=20, pady=12)
+        nxt = tk.Button(foot, text="", bd=0, relief="flat", padx=18, pady=5, bg=C["run"], fg="#fff",
+                        activebackground=C["run_hi"], activeforeground="#fff", cursor="hand2",
+                        font=(fam, 10, "bold"))
+        nxt.pack(side="right", padx=(6, 18), pady=10)
+        back = tk.Button(foot, text="Back", bd=0, relief="flat", padx=14, pady=5, bg="#303642", fg=C["text"],
+                         activebackground="#3b4252", activeforeground="#fff", cursor="hand2", font=(fam, 10))
+        back.pack(side="right", pady=10)
+        st = {"i": page}
+
+        def close(e=None):
+            self._guide = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+            self.text.focus_set()
+
+        def render():
+            i = st["i"]
+            t, b, c = GUIDE[i]
+            title.config(text=t)
+            body.config(text=b)
+            if c:
+                code.config(text=c)
+                code.pack(fill="x", padx=35, pady=(4, 0), after=body)
+            else:
+                code.pack_forget()
+            dots.config(text="  ".join("\u25CF" if k == i else "\u25CB" for k in range(len(GUIDE))))
+            back.config(state="normal" if i else "disabled")
+            nxt.config(text="Start coding" if i == len(GUIDE) - 1 else "Next \u25B8")
+
+        def go(d):
+            i = st["i"] + d
+            if i >= len(GUIDE):
+                close()
+                return
+            st["i"] = max(0, i)
+            render()
+        nxt.config(command=lambda: go(1))
+        back.config(command=lambda: go(-1))
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Right>", lambda e: go(1))
+        win.bind("<Return>", lambda e: go(1))
+        win.bind("<Left>", lambda e: go(-1))
+        win.bind("<Escape>", close)
+        render()
+        win.focus_set()
+
+    def show_about(self):
+        repo = f"\nhttps://github.com/{GITHUB_REPO}" if GITHUB_REPO else ""
+        messagebox.showinfo(APP, f"PyIDE {APP_VERSION}\nPython: {self.py_version or 'not found'}{repo}")
+
+    def check_update(self, manual=False):
+        if not GITHUB_REPO:
+            if manual:
+                messagebox.showinfo(APP, "Update checking is not set up in this build.")
+            return
+
+        def work():
+            try:
+                req = urllib.request.Request(
+                    f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+                    headers={"User-Agent": "PyIDE", "Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.load(resp)
+                asset = next((a for a in data.get("assets", [])
+                              if a["name"].lower().endswith(".exe") and "setup" in a["name"].lower()), None)
+                res = {"tag": data.get("tag_name", ""), "url": data.get("html_url", ""),
+                       "asset": asset["browser_download_url"] if asset else None,
+                       "name": asset["name"] if asset else None, "manual": manual}
+            except Exception as ex:
+                res = {"error": str(ex), "manual": manual}
+            self._upd = res
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_info(self, r):
+        manual = r.get("manual")
+        if "error" in r:
+            if manual:
+                messagebox.showinfo(APP, "Could not check for updates. Are you online?\n\n" + r["error"][:200])
+            return
+        if parse_version(r["tag"]) > parse_version(APP_VERSION):
+            self.update_info = r
+            self.upd_btn.config(text=f"\u2191  Update to {r['tag']}", state="normal")
+            self.upd_btn.pack(side="right", padx=(0, 8))
+            if manual and messagebox.askyesno(APP, f"PyIDE {r['tag']} is available (you have {APP_VERSION}).\n\nUpdate now?"):
+                self.do_update()
+        elif manual:
+            messagebox.showinfo(APP, f"You have the latest version ({APP_VERSION}).")
+
+    def do_update(self):
+        r = self.update_info
+        if not r or self._dl is not None:
+            return
+        if not r.get("asset") or sys.platform != "win32":
+            webbrowser.open(r["url"])
+            return
+        if not messagebox.askokcancel(
+                APP, f"PyIDE {r['tag']} will be downloaded and its installer will open.\n"
+                     "PyIDE closes first (you will be asked about unsaved files).\n\nContinue?"):
+            return
+        path = os.path.join(tempfile.gettempdir(), r["name"])
+        st = self._dl = {"pct": 0, "done": None, "error": None, "path": path}
+        self.upd_btn.config(state="disabled", text="Downloading\u2026 0%")
+
+        def work():
+            try:
+                req = urllib.request.Request(r["asset"], headers={"User-Agent": "PyIDE"})
+                with urllib.request.urlopen(req, timeout=30) as resp, open(path, "wb") as f:
+                    total, got = int(resp.headers.get("Content-Length") or 0), 0
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        if total:
+                            st["pct"] = int(got * 100 / total)
+                st["done"] = True
+            except Exception as ex:
+                st["error"] = str(ex)
+        threading.Thread(target=work, daemon=True).start()
+
+    def dl_tick(self):
+        st = self._dl
+        if st["error"] or st["done"]:
+            self._dl = None
+            if st["error"]:
+                messagebox.showerror(APP, "The update could not be downloaded:\n" + st["error"][:300])
+                self.upd_btn.config(state="normal", text=f"\u2191  Update to {self.update_info['tag']}")
+                return
+            if not self.maybe_save_all():
+                self.upd_btn.config(state="normal", text=f"\u2191  Update to {self.update_info['tag']}")
+                return
+            try:
+                os.startfile(st["path"])
+            except Exception as ex:
+                messagebox.showerror(APP, f"Could not start the installer:\n{ex}")
+                self.upd_btn.config(state="normal", text=f"\u2191  Update to {self.update_info['tag']}")
+                return
+            self.stop()
+            self.root.after(500, self.root.destroy)
+        else:
+            self.upd_btn.config(text=f"Downloading\u2026 {st['pct']}%")
+
+    def refresh_buttons(self):
+        running = self.proc is not None and self.proc.poll() is None
+        self.run_btn.config(state="disabled" if running else "normal")
+        self.stop_btn.config(state="normal" if running else "disabled")
+        self.step_btn.config(state="disabled" if (running or self._tracing) else "normal")
+
+    def run(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        if self._tracing:
+            return
+        self.exit_step()
+        if self._det.is_alive():
+            self._det.join()
+        if not self.py:
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            return
+        if self.path:
+            if self.dirty and not self.save():
+                return
+            folder, name = os.path.split(self.path)
+        else:
+            if self.tmpdir is None:
+                self.tmpdir = tempfile.mkdtemp(prefix="pyide_")
+            folder, name = self.tmpdir, "main.py"
+            with open(os.path.join(folder, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(self.get_src() + "\n")
+        self.script_name = name
+        self.script_dir = folder
+        self.run_doc = self.doc
+        self.run_src = self.get_src()
+        self.clear_out()
+        self.run_diag = None
+        self.err_buf = ""
+        self.rid += 1
+        rid = self.rid
+        env = self.child_env()
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.out_write("cmd", f"$ python {name}\n")
+        try:
+            self.proc = subprocess.Popen([self.py, "-u", name], cwd=folder, env=env, creationflags=flags,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as ex:
+            self.out_write("err", f"Could not start Python: {ex}\n")
+            self.proc = None
+            return
+        self.t0 = time.time()
+        p = self.proc
+        a = threading.Thread(target=pump, args=(p.stdout, "out", self.q, rid), daemon=True)
+        b = threading.Thread(target=pump, args=(p.stderr, "err", self.q, rid), daemon=True)
+        a.start()
+        b.start()
+
+        def waiter():
+            a.join()
+            b.join()
+            code = p.wait()
+            self.q.put((rid, "done", code))
+        threading.Thread(target=waiter, daemon=True).start()
+        self.refresh_buttons()
+        self.entry.focus_set()
+        self.mark_error()
+        self.update_problem()
+        self.redraw_lnums()
+
+    def stop(self):
+        p = self.proc
+        if p is not None and p.poll() is None:
+            self.stopped = self.rid
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+    def send_input(self, e=None):
+        p = self.proc
+        if p is None or p.poll() is not None:
+            self.root.bell()
+            return
+        s = self.entry.get()
+        self.entry.delete(0, "end")
+        self.out_write("in", s + "\n")
+        try:
+            p.stdin.write((s + "\n").encode("utf-8"))
+            p.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def close_stdin(self, e=None):
+        p = self.proc
+        if p is not None and p.poll() is None:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+        return "break"
+
+    def poll(self):
+        n = 0
+        try:
+            while n < 300:
+                rid, kind, payload = self.q.get_nowait()
+                n += 1
+                if rid != self.rid:
+                    continue
+                if kind == "trace":
+                    self.got_trace(payload)
+                elif kind == "done":
+                    self.finish(payload)
+                else:
+                    if kind == "err":
+                        payload = self.clean_err(payload)
+                        if not self.err_buf and payload.startswith('  File "'):
+                            head = "Traceback (most recent call last):\n"
+                            self.err_buf = head
+                            self.out_write("err", head)
+                        self.err_buf += payload
+                    self.out_write(kind, payload)
+        except queue.Empty:
+            pass
+        if self._upd is not None:
+            r, self._upd = self._upd, None
+            self.on_update_info(r)
+        if self._dl is not None:
+            self.dl_tick()
+        if self._ver is not None and not self._ver_shown:
+            self._ver_shown = True
+            self.st_ver.config(text=f"Python {self._ver}" if self._ver != "-" else "Python not found")
+        self.root.after(30, self.poll)
+
+    def clean_err(self, s):
+        full = os.path.abspath(os.path.join(self.script_dir, self.script_name))
+        for p in {full, os.path.realpath(full)}:
+            s = s.replace(f'File "{p}"', f'File "{self.script_name}"')
+        return s
+
+    def finish(self, code):
+        secs = time.time() - self.t0
+        o = self.out
+        if o.get("end-2c", "end-1c") not in ("\n", ""):
+            self.out_write("out", "\n")
+        if getattr(self, "stopped", None) == self.rid:
+            self.out_write("meta bad", "\n[Process stopped]\n")
+        else:
+            self.out_write("meta " + ("bad" if code else "good"),
+                           f"\n[Process finished with exit code {code} in {secs:.2f}s]\n")
+        if code and getattr(self, "stopped", None) != self.rid:
+            rd = self.parse_traceback()
+            if self.run_doc in self.docs:
+                self.run_doc.run_diag = rd
+        self.proc = None
+        self.refresh_buttons()
+        self.mark_error()
+        self.update_problem()
+        self.redraw_lnums()
+        self.text.focus_set()
+
+    def parse_traceback(self):
+        err = self.err_buf
+        hits = re.findall(r'File "([^"]+)", line (\d+)', err)
+        mine = [h for h in hits if os.path.basename(h[0]) == self.script_name]
+        lines = [l for l in err.splitlines() if l.strip()]
+        last = lines[-1] if lines else ""
+        m = re.match(r"([A-Za-z_][\w.]*)(?::\s*(.*))?$", last)
+        name, msg = (m.group(1), m.group(2) or "") if m else ("Error", last)
+        if not mine:
+            return None
+        return dict(name=name, msg=msg, line=int(mine[-1][1]), col=None)
+
+    def clear_out(self):
+        self.out.config(state="normal")
+        self.out.delete("1.0", "end")
+        self.out.config(state="disabled")
+        self.out_len = 0
+
+    def out_write(self, kind, text):
+        if not text or self.out_len > 400000:
+            return
+        self.out_len += len(text)
+        o = self.out
+        o.config(state="normal")
+        tags = tuple(kind.split())
+        if kind == "err":
+            link_re = re.compile(r'(\s*File ".*", line )(\d+)(.*)', re.S)
+            for piece in re.findall(r"[^\n]*\n|[^\n]+", text):
+                body = piece.rstrip("\n")
+                if re.fullmatch(r"\s*[\^~]+\s*", body):
+                    o.insert("end", piece, "caret")
+                    continue
+                m = re.match(r"([A-Za-z_][\w.]*(?:Error|Exception|Warning|Exit))(:|$)", body)
+                if m:
+                    o.insert("end", m.group(1), ("err", "name"))
+                    o.insert("end", piece[len(m.group(1)):], "err")
+                    continue
+                m = link_re.match(piece)
+                if m and os.path.basename(re.search(r'File "(.*)"', m.group(1)).group(1)) == self.script_name:
+                    o.insert("end", m.group(1), "err")
+                    o.insert("end", m.group(2), ("err", "link"))
+                    o.insert("end", m.group(3), "err")
+                    continue
+                o.insert("end", piece, "err")
+        else:
+            o.insert("end", text, tags)
+        o.see("end")
+        o.config(state="disabled")
+
+    def on_link(self, e):
+        o = self.out
+        idx = o.index(f"@{e.x},{e.y}")
+        rng = o.tag_prevrange("link", f"{idx}+1c")
+        if rng:
+            try:
+                self.goto_line(int(o.get(*rng)))
+            except ValueError:
+                pass
+
+    def quit(self):
+        if not self.maybe_save_all():
+            return
+        self.stop()
+        if self.tmpdir:
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
+        self.root.destroy()
+
+
+PAIRS = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
+CLOSERS = ")]}\"'"
+
+
+def main():
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = tk.Tk()
+
+    def report(exc, val, tb):
+        import traceback
+        text = "".join(traceback.format_exception(exc, val, tb))
+        try:
+            messagebox.showerror(APP + " - unexpected error", text[-1800:])
+        except Exception:
+            pass
+
+    root.report_callback_exception = report
+    try:
+        IDE(root, sys.argv[1:])
+    except Exception:
+        report(*sys.exc_info())
+        return
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
