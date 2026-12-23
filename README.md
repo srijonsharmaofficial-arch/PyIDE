@@ -12,12 +12,18 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
-## What is new in 1.2.0
+## What is new in 1.3.0
+
+- **Themes.** Eight built-in themes (Dark, Light, Midnight, Dracula, Nord, Monokai, Solarized Light, High Contrast). Choose one in View > Theme or click the theme name in the status bar. It changes at once, no restart, and a preview shows as you move through the list.
+- **Make your own theme.** View > Theme > Create your own theme saves a ready-made file and opens it. Edit and save, and the app updates live. See [THEMES.md](THEMES.md).
+- **A cleaner look.** Thin separators, an accent stripe on the problem bar, a gutter divider and roomier editor lines.
+
+## What was new in 1.2.0
 
 - **Install missing packages in one click.** A `ModuleNotFoundError` shows an install button (asks first, then runs pip and re-runs your program).
 - **Your session comes back.** Open files and cursor positions are restored. File > Open Recent lists your last files.
 - **Parameter hints** while you type a function call, for built-ins, standard modules and your own functions.
-- **Light and dark themes** (View menu; PyIDE restarts and your files come back).
+- **Light and dark themes** (View menu).
 - **Go to symbol** (Ctrl+R) and **go to definition** (F12 or Ctrl+click), across all open files.
 - **Fix all** repairs every fixable problem in one click.
 - **Command-line arguments** for your program (Run menu).
@@ -28,12 +34,12 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - PyIDE checks this repository's latest GitHub Release when it starts. When a newer version exists, an
   amber **Update** button appears in the toolbar. One click downloads the new installer, closes PyIDE and
   opens the installer, which upgrades the app in place. Settings and files are kept.
-- To publish an update: `git tag v1.2.0 && git push origin v1.2.0`. GitHub builds the installer and attaches it.
+- To publish an update: `git tag v1.3.0 && git push origin v1.3.0`. GitHub builds the installer and attaches it.
 
 ## Editor
 
 - Several files open at once in tabs (Ctrl+O can pick more than one file, Ctrl+W closes a tab, Ctrl+Tab switches).
-- Dark theme with Python syntax colours, line numbers and bracket matching.
+- Eight themes plus your own ([THEMES.md](THEMES.md)), with Python syntax colours, line numbers and bracket matching.
 - Autocomplete for Python keywords, built-ins, names in your file and `math.`-style module functions (Up/Down, Enter or Tab).
 - Find and replace (Ctrl+F, Ctrl+H) and a command palette (Ctrl+Shift+P).
 - Small and fast: one file, only Python's standard library, no plugins.

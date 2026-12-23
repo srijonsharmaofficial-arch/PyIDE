@@ -28,7 +28,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -67,13 +67,348 @@ SYN_LIGHT = dict(
     k="#a626a4", k2="#0f7e8a", s="#3b7a24", n="#b45309", c="#8a909c", f="#2457c5",
     t="#a36b00", d="#a36b00", v="#2a6f97", sf="#0f7e8a",
 )
-C = dict(THEME_DARK)
-SYN = dict(SYN_DARK)
+C = {}
+SYN = {}
+CURRENT = {"name": "Dark", "kind": "dark", "path": None}
+
+CORE_KEYS = ("bg", "chrome", "panel", "line", "term", "text", "dim", "accent", "run", "err",
+             "gutter", "sel", "amber")
+SYN_KEYS = ("k", "k2", "s", "n", "c", "f", "t", "d", "v", "sf")
+SYN_ALIASES = dict(keyword="k", keyword2="k2", string="s", number="n", comment="c", function="f",
+                   type="t", decorator="d", variable="v", fstring="sf")
+SYN_LONG = {v: k for k, v in SYN_ALIASES.items()}
+
+
+class Col(str):
+    key = ""
+
+
+def _mk(key, value):
+    c = Col(value)
+    c.key = key
+    return c
+
+
+def norm_hex(s):
+    if not isinstance(s, str):
+        return None
+    m = re.fullmatch(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})", s.strip())
+    if not m:
+        return None
+    h = m.group(1)
+    if len(h) == 3:
+        h = "".join(ch * 2 for ch in h)
+    return "#" + h.lower()
+
+
+def _rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _hexs(rgb):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(v)))) for v in rgb)
+
+
+def mix(a, b, t):
+    return _hexs([x + (y - x) * t for x, y in zip(_rgb(a), _rgb(b))])
+
+
+def luminance(h):
+    def f(v):
+        v /= 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = _rgb(h)
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+
+def contrast(a, b):
+    la, lb = luminance(a), luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def derive(core, syn):
+    bg, chrome, text = core["bg"], core["chrome"], core["text"]
+    err, accent, amber, run = core["err"], core["accent"], core["amber"], core["run"]
+    dim, term, sel = core["dim"], core["term"], core["sel"]
+    d = dict(core)
+    pb_bg = mix(bg, err, .13)
+    d.update(
+        status=chrome, run_hi=mix(run, "#ffffff", .15),
+        btn=mix(chrome, text, .10), btn_act=mix(chrome, text, .18),
+        disabled=mix(bg, text, .35), scroll=mix(bg, text, .20), scroll_arrow=mix(bg, text, .55),
+        pb_bg=pb_bg, pb_title=mix(err, text, .35), pb_text=mix(text, err, .12),
+        pb_btn=mix(pb_bg, err, .28), pb_btn_act=mix(pb_bg, err, .45),
+        cyan=mix(syn["k2"], text, .25), outfg=text, o_err=mix(err, text, .15), o_caret=err,
+        red2=mix(err, text, .20), o_meta=dim, o_bad=mix(err, dim, .35), o_good=mix(run, text, .30),
+        o_link=mix(err, amber, .5),
+        step_bg=mix(chrome, accent, .10), step_btn=mix(chrome, accent, .30), step_btn_act=mix(chrome, accent, .45),
+        step_btn_fg=text, step_in=term, step_fg=text, vars_fg=text, vars_h=mix(dim, accent, .30),
+        chg_bg=mix(bg, amber, .30), vars_dim=dim, inactive_sel=mix(bg, text, .14),
+        curline=mix(bg, text, .045), errline=mix(bg, err, .10), stepline=mix(bg, accent, .20),
+        findmatch=mix(bg, amber, .30), bmatch=mix(bg, accent, .30), errrange=mix(bg, err, .40),
+        gutter_cur=mix(core["gutter"], text, .70), caret_col=text,
+    )
+    d["pb_btn_fg"] = max((text, "#ffffff", "#000000"), key=lambda c: contrast(c, d["pb_btn"]))
+    d["sel_fg"] = text if contrast(text, sel) >= 4.5 else max(
+        (text, "#ffffff", "#000000"), key=lambda c: contrast(c, sel))
+    return d
+
+
+_EXTRA = {
+    "Midnight": ("dark",
+                 dict(bg="#0f1420", chrome="#141b2b", panel="#1b2338", line="#27314c", term="#0b101b",
+                      text="#d0d8ee", dim="#7783a6", accent="#7aa2f7", run="#2f9e6a", err="#f7768e",
+                      gutter="#4d5a80", sel="#2a3a66", amber="#e0af68"),
+                 dict(k="#bb9af7", k2="#7dcfff", s="#9ece6a", n="#ff9e64", c="#6272a0", f="#7aa2f7",
+                      t="#e0af68", d="#e0af68", v="#73daca", sf="#7dcfff")),
+    "Dracula": ("dark",
+                dict(bg="#282a36", chrome="#21222c", panel="#343746", line="#44475a", term="#1e1f29",
+                     text="#f8f8f2", dim="#8590b8", accent="#bd93f9", run="#2f9e5b", err="#ff6e6e",
+                     gutter="#6272a4", sel="#44475a", amber="#f1fa8c"),
+                dict(k="#ff79c6", k2="#8be9fd", s="#f1fa8c", n="#bd93f9", c="#7482b4", f="#50fa7b",
+                     t="#8be9fd", d="#50fa7b", v="#ffb86c", sf="#8be9fd")),
+    "Nord": ("dark",
+             dict(bg="#2e3440", chrome="#272c36", panel="#3b4252", line="#434c5e", term="#242933",
+                  text="#d8dee9", dim="#8f9bb3", accent="#88c0d0", run="#3f9467", err="#e07b84",
+                  gutter="#66728c", sel="#434c5e", amber="#ebcb8b"),
+             dict(k="#81a1c1", k2="#8fbcbb", s="#a3be8c", n="#b48ead", c="#7885a0", f="#88c0d0",
+                  t="#ebcb8b", d="#d08770", v="#a8c7e6", sf="#8fbcbb")),
+    "Monokai": ("dark",
+                dict(bg="#272822", chrome="#1f201b", panel="#34352d", line="#44453b", term="#1c1d19",
+                     text="#f8f8f2", dim="#9a9b92", accent="#66d9ef", run="#3a9a4f", err="#f92672",
+                     gutter="#6a6b5e", sel="#49483e", amber="#e6db74"),
+                dict(k="#f92672", k2="#66d9ef", s="#e6db74", n="#ae81ff", c="#8a8873", f="#a6e22e",
+                     t="#66d9ef", d="#a6e22e", v="#fd971f", sf="#fd971f")),
+    "Solarized Light": ("light",
+                        dict(bg="#fdf6e3", chrome="#eee8d5", panel="#e6dfc8", line="#d6cfb8", term="#f6efdc",
+                             text="#34454c", dim="#6e8083", accent="#1f77bb", run="#25905a", err="#d02b28",
+                             gutter="#98a5a2", sel="#cfdde6", amber="#946c00"),
+                        dict(k="#6b7d00", k2="#1b7f78", s="#2a7f73", n="#c42a74", c="#7d8c8c", f="#1f6fb0",
+                             t="#946c00", d="#b04a1a", v="#4f6f8a", sf="#1b7f78")),
+    "High Contrast": ("dark",
+                      dict(bg="#000000", chrome="#0b0b0b", panel="#1c1c1c", line="#6a6a6a", term="#000000",
+                           text="#ffffff", dim="#c0c0c0", accent="#3ddcff", run="#1b8a4a", err="#ff6b6b",
+                           gutter="#a8a8a8", sel="#004f9e", amber="#ffd60a"),
+                      dict(k="#ff7ab2", k2="#5dd8ff", s="#9ee27d", n="#ffb86b", c="#b0b0b0", f="#6cb6ff",
+                           t="#ffd60a", d="#ffd60a", v="#8fe3ff", sf="#5dd8ff")),
+}
+BUILTIN_ORDER = ("Dark", "Light", "Midnight", "Dracula", "Nord", "Monokai", "Solarized Light", "High Contrast")
+
+
+def builtin_theme(name):
+    if name == "Dark":
+        return "dark", dict(THEME_DARK), dict(SYN_DARK)
+    if name == "Light":
+        return "light", dict(THEME_LIGHT), dict(SYN_LIGHT)
+    kind, core, syn = _EXTRA[name]
+    return kind, derive(core, syn), dict(syn)
+
+
+def themes_dir():
+    return os.path.join(os.path.dirname(settings_path()), "themes")
+
+
+def parse_theme(data, fallback_name="Custom"):
+    warns = []
+    if not isinstance(data, dict):
+        raise ValueError("the file must contain one JSON object, like { \"name\": ... }")
+    name = data.get("name")
+    name = name.strip()[:40] if isinstance(name, str) and name.strip() else fallback_name
+    base = str(data.get("base", "dark")).strip().lower()
+    if base not in ("dark", "light"):
+        warns.append('"base" must be "dark" or "light" (using "dark")')
+        base = "dark"
+    basec = dict(THEME_LIGHT if base == "light" else THEME_DARK)
+    basesyn = dict(SYN_LIGHT if base == "light" else SYN_DARK)
+    user, synu = {}, {}
+    cols = data.get("colors", {})
+    if not isinstance(cols, dict):
+        warns.append('"colors" must be an object')
+        cols = {}
+    for k, v in cols.items():
+        if k not in THEME_DARK:
+            warns.append(f'unknown colour "{k}" was ignored')
+            continue
+        h = norm_hex(v)
+        if not h:
+            warns.append(f'"{k}": {json.dumps(v)} is not a colour like "#1e1e2e"')
+            continue
+        user[k] = h
+    sy = data.get("syntax", {})
+    if not isinstance(sy, dict):
+        warns.append('"syntax" must be an object')
+        sy = {}
+    for k, v in sy.items():
+        key = SYN_ALIASES.get(k, k)
+        if key not in SYN_KEYS:
+            warns.append(f'unknown syntax colour "{k}" was ignored')
+            continue
+        h = norm_hex(v)
+        if not h:
+            warns.append(f'syntax "{k}": {json.dumps(v)} is not a colour like "#98c379"')
+            continue
+        synu[key] = h
+    syn = dict(basesyn)
+    syn.update(synu)
+    if any(k in user for k in CORE_KEYS):
+        core = {k: user.get(k, basec[k]) for k in CORE_KEYS}
+        colors = derive(core, syn)
+    else:
+        colors = dict(basec)
+        if synu:
+            colors["cyan"] = mix(syn["k2"], colors["text"], .25)
+    colors.update(user)
+    return name, base, colors, syn, warns
+
+
+def load_custom_themes():
+    out, problems = {}, []
+    folder = themes_dir()
+    try:
+        files = sorted(f for f in os.listdir(folder) if f.lower().endswith(".json"))
+    except OSError:
+        return out, problems
+    taken = {n.lower() for n in BUILTIN_ORDER}
+    for fn in files:
+        path = os.path.join(folder, fn)
+        try:
+            with open(path, "r", encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            name, kind, colors, syn, warns = parse_theme(data, os.path.splitext(fn)[0])
+        except (OSError, ValueError) as ex:
+            problems.append((fn, str(ex)))
+            continue
+        base = name
+        n = 1
+        while name.lower() in taken:
+            n += 1
+            name = f"{base} (custom)" if n == 2 else f"{base} (custom {n - 1})"
+        taken.add(name.lower())
+        out[name] = dict(kind=kind, colors=colors, syn=syn, path=path, warnings=warns)
+        for w in warns:
+            problems.append((fn, w))
+    return out, problems
+
+
+def list_themes():
+    rows = [(n, builtin_theme(n)[0], None) for n in BUILTIN_ORDER]
+    customs, _ = load_custom_themes()
+    rows += [(n, v["kind"], v["path"]) for n, v in customs.items()]
+    return rows
+
+
+def resolve_theme(name):
+    low = str(name or "").strip().lower()
+    for b in BUILTIN_ORDER:
+        if b.lower() == low:
+            kind, colors, syn = builtin_theme(b)
+            return b, kind, colors, syn, None
+    customs, _ = load_custom_themes()
+    for n, v in customs.items():
+        if n.lower() == low:
+            return n, v["kind"], v["colors"], v["syn"], v["path"]
+    kind, colors, syn = builtin_theme("Dark")
+    return "Dark", kind, colors, syn, None
 
 
 def apply_theme(name):
-    C.update(THEME_LIGHT if name == "light" else THEME_DARK)
-    SYN.update(SYN_LIGHT if name == "light" else SYN_DARK)
+    canon, kind, colors, syn, path = resolve_theme(name)
+    for k in THEME_DARK:
+        C[k] = _mk(k, colors.get(k, THEME_DARK[k]))
+    for k in SYN_KEYS:
+        SYN[k] = _mk("syn:" + k, syn.get(k, SYN_DARK[k]))
+    CURRENT.update(name=canon, kind=kind, path=path)
+    return canon
+
+
+def theme_template(name, kind):
+    data = {
+        "name": name,
+        "base": kind,
+        "colors": {k: str(C[k]) for k in CORE_KEYS},
+        "syntax": {SYN_LONG[k]: str(SYN[k]) for k in SYN_KEYS},
+    }
+    return json.dumps(data, indent=2) + "\n"
+
+
+_COL_ALIAS = {"bg": "background", "fg": "foreground", "bd": "borderwidth"}
+
+
+def _install_hooks():
+    Misc = getattr(tk, "Misc", None)
+    if Misc is None or getattr(Misc, "_pyide_hooked", False) or not hasattr(tk, "_cnfmerge"):
+        return
+    orig_options = Misc._options
+
+    def _options(self, cnf, kw=None):
+        try:
+            d = self.__dict__
+            if not d.get("_in_skip"):
+                merged = tk._cnfmerge((cnf, kw)) if kw else tk._cnfmerge(cnf)
+                rec = d.setdefault("_tkey", {})
+                for k, v in merged.items():
+                    if isinstance(k, str):
+                        a = _COL_ALIAS.get(k, k)
+                        if isinstance(v, Col) and v.key:
+                            rec[a] = (v.key, k)
+                        else:
+                            rec.pop(a, None)
+        except Exception:
+            pass
+        return orig_options(self, cnf, kw)
+    Misc._options = _options
+
+    def skipping(cls, name):
+        f = getattr(cls, name, None)
+        if f is None:
+            return
+
+        def wrapper(self, *a, **k):
+            d = self.__dict__
+            prev = d.get("_in_skip")
+            d["_in_skip"] = True
+            try:
+                return f(self, *a, **k)
+            finally:
+                d["_in_skip"] = prev
+        wrapper.__name__ = name
+        setattr(cls, name, wrapper)
+    for cls, names in ((tk.Canvas, ("_create",)), (tk.Menu, ("add", "insert", "entryconfigure")),
+                       (tk.PanedWindow, ("add", "paneconfigure")), (tk.Text, ("window_create", "image_create"))):
+        for n in names:
+            skipping(cls, n)
+
+    orig_tag = tk.Text.tag_configure
+
+    def tag_configure(self, tagName, cnf=None, **kw):
+        d = self.__dict__
+        try:
+            merged = {}
+            if isinstance(cnf, dict):
+                merged.update(cnf)
+            merged.update(kw)
+            if merged:
+                rec = d.setdefault("_ttag", {}).setdefault(tagName, {})
+                for k, v in merged.items():
+                    if isinstance(v, Col) and v.key:
+                        rec[k] = v.key
+                    else:
+                        rec.pop(k, None)
+        except Exception:
+            pass
+        prev = d.get("_in_skip")
+        d["_in_skip"] = True
+        try:
+            return orig_tag(self, tagName, cnf, **kw)
+        finally:
+            d["_in_skip"] = prev
+    tk.Text.tag_configure = tag_configure
+    Misc._pyide_hooked = True
+
+
+_install_hooks()
+apply_theme("Dark")
 
 LOGO_128 = (
     "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAn6ElEQVR42u2de5Rld1XnP/v3O+e+6tFV1a90+pEHIZ0XUZOQAZcB"
@@ -1612,6 +1947,11 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.3.0": (
+        "\u2022  8 built-in themes: Dark, Light, Midnight, Dracula, Nord, Monokai, Solarized Light, High Contrast\n"
+        "\u2022  Pick one in View \u25B8 Theme, or click the theme name in the bottom bar. It changes instantly\n"
+        "\u2022  Make your own theme: View \u25B8 Theme \u25B8 Create your own theme (it updates live as you save)\n"
+        "\u2022  A cleaner look: thin separators, an accent stripe on problems, roomier editor lines"),
     "1.2.0": (
         "\u2022  Install missing packages with one click (a Fix button appears for ModuleNotFoundError)\n"
         "\u2022  Your open files and cursor positions come back when you restart. File \u25B8 Open Recent\n"
@@ -1650,6 +1990,13 @@ GUIDE = [
      "Jump:   Ctrl+R symbols in this file   F12 or Ctrl+click go to definition\n"
      "Suggestions pop up as you type: Up/Down to choose, Enter or Tab to accept.",
      None),
+    ("5.  Make it yours",
+     "PyIDE has 8 themes. Pick one in View \u25B8 Theme, or click the theme name in the bottom bar. "
+     "The whole app changes at once.\n\n"
+     "To make your own, choose View \u25B8 Theme \u25B8 Create your own theme. PyIDE saves a ready-made file and opens it. "
+     "Change a colour, press Ctrl+S, and the app updates right away. Your themes live in the folder "
+     "View \u25B8 Theme \u25B8 Open themes folder shows. The full guide is THEMES.md on the project page.",
+     '{ "name": "Ocean", "base": "dark",\n  "colors": { "bg": "#0b1d2a", "accent": "#4cc9f0" } }'),
 ]
 
 
@@ -1681,7 +2028,10 @@ class IDE:
     def __init__(self, root, path=None):
         self.root = root
         self.settings = load_settings()
-        apply_theme(self.settings.get("theme", "dark"))
+        self.theme_name = apply_theme(self.settings.get("theme", "Dark"))
+        self._tw = 0
+        self._tw_sig = None
+        self._theme_win = None
         self.recent = [x for x in self.settings.get("recent", []) if isinstance(x, str)][:10]
         self._sig_on = False
         self.doc = Doc()
@@ -1750,6 +2100,7 @@ class IDE:
         root.configure(bg=C["bg"])
         self.build_menu()
         self.build_ui()
+        self._tw_sig = self.theme_sig()
         self.bind_keys()
         root.protocol("WM_DELETE_WINDOW", self.quit)
         files = [path] if isinstance(path, str) else list(path or [])
@@ -1797,7 +2148,9 @@ class IDE:
         ed.add_command(label="Command palette", accelerator="Ctrl+Shift+P", command=self.open_palette)
         m.add_cascade(label="Edit", menu=ed)
         vw = tk.Menu(m, tearoff=0)
-        vw.add_command(label="Switch light / dark theme", command=self.toggle_theme)
+        self.theme_var = tk.StringVar(value=self.theme_name)
+        self.theme_menu = tk.Menu(vw, tearoff=0, postcommand=self.fill_theme_menu)
+        vw.add_cascade(label="Theme", menu=self.theme_menu)
         vw.add_separator()
         vw.add_command(label="Zoom in", accelerator="Ctrl++", command=lambda: self.zoom(1))
         vw.add_command(label="Zoom out", accelerator="Ctrl+-", command=lambda: self.zoom(-1))
@@ -1818,6 +2171,7 @@ class IDE:
         m.add_cascade(label="Examples", menu=e)
         h = tk.Menu(m, tearoff=0)
         h.add_command(label="Welcome guide", command=self.show_guide)
+        h.add_command(label="How to make your own theme", command=self.show_theme_guide)
         h.add_command(label="Check for updates\u2026", command=lambda: self.check_update(True))
         h.add_separator()
         h.add_command(label="About PyIDE", command=self.show_about)
@@ -1832,24 +2186,20 @@ class IDE:
                       bg=base, fg=fg or C["text"], activebackground=hover,
                       activeforeground="#fff" if bg else C["text"], disabledforeground=C["disabled"], cursor="hand2",
                       font=(self.ui_font.actual("family"), 10, "bold" if bold else "normal"))
-        b.bind("<Enter>", lambda e: b.cget("state") == "normal" and b.config(bg=hover))
-        b.bind("<Leave>", lambda e: b.cget("state") == "normal" and b.config(bg=base))
+        def tint(c):
+            k = getattr(c, "key", "")
+            return C[k] if k in C else c
+        b.bind("<Enter>", lambda e: b.cget("state") == "normal" and b.config(bg=tint(hover)))
+        b.bind("<Leave>", lambda e: b.cget("state") == "normal" and b.config(bg=tint(base)))
         return b
 
     def build_ui(self):
         r = self.root
-        st = ttk.Style()
-        try:
-            st.theme_use("clam")
-        except tk.TclError:
-            pass
-        st.configure("Dark.Vertical.TScrollbar", troughcolor=C["bg"], background=C["scroll"],
-                     bordercolor=C["bg"], arrowcolor=C["scroll_arrow"], lightcolor=C["scroll"], darkcolor=C["scroll"])
-        st.configure("Dark.Horizontal.TScrollbar", troughcolor=C["bg"], background=C["scroll"],
-                     bordercolor=C["bg"], arrowcolor=C["scroll_arrow"], lightcolor=C["scroll"], darkcolor=C["scroll"])
+        self.style_ttk()
 
         top = tk.Frame(r, bg=C["chrome"], padx=10, pady=7)
         top.pack(fill="x")
+        tk.Frame(r, height=1, bg=C["line"]).pack(fill="x")
         if self.logo28:
             tk.Label(top, image=self.logo28, bg=C["chrome"]).pack(side="left", padx=(2, 8))
         tk.Label(top, text="PyIDE", bg=C["chrome"], fg=C["text"], font=(self.ui_font.actual("family"), 11, "bold")).pack(side="left", padx=(0, 14))
@@ -1867,14 +2217,21 @@ class IDE:
         self.title_lbl = tk.Label(top, text="", bg=C["chrome"], fg=C["dim"], font=self.ui_font)
         self.title_lbl.pack(side="left", padx=14)
 
-        status = tk.Frame(r, bg=C["status"])
+        status = tk.Frame(r, bg=C["status"], pady=2)
         status.pack(side="bottom", fill="x")
+        tk.Frame(r, height=1, bg=C["line"]).pack(side="bottom", fill="x")
         self.st_problem = tk.Label(status, text="No syntax errors", bg=C["status"], fg=C["dim"], font=self.ui_font, anchor="w", padx=10)
         self.st_problem.pack(side="left")
         self.st_ver = tk.Label(status, text="Python", bg=C["status"], fg=C["dim"], font=self.ui_font, padx=10)
         self.st_ver.pack(side="right")
         self.st_pos = tk.Label(status, text="Ln 1, Col 1", bg=C["status"], fg=C["dim"], font=self.ui_font, padx=10)
         self.st_pos.pack(side="right")
+        self.st_theme = tk.Label(status, text="\u25D0 " + self.theme_name, bg=C["status"], fg=C["dim"],
+                                 font=self.ui_font, padx=10, cursor="hand2")
+        self.st_theme.pack(side="right")
+        self.st_theme.bind("<Button-1>", lambda e: self.choose_theme())
+        self.st_theme.bind("<Enter>", lambda e: self.st_theme.config(fg=C["text"]))
+        self.st_theme.bind("<Leave>", lambda e: self.st_theme.config(fg=C["dim"]))
 
         pw = tk.PanedWindow(r, orient="horizontal", bg=C["line"], sashwidth=5, sashrelief="flat", bd=0, opaqueresize=True)
         pw.pack(fill="both", expand=True)
@@ -1884,6 +2241,7 @@ class IDE:
         PB = C["pb_bg"]
         ui_bold = tkfont.Font(family=self.ui_font.actual("family"), size=10, weight="bold")
         self.problem = tk.Frame(left, bg=PB)
+        tk.Frame(self.problem, width=4, bg=C["err"]).pack(side="left", fill="y")
         self.pb_title = tk.Label(self.problem, text="", bg=PB, fg=C["pb_title"], anchor="w", justify="left",
                                  font=ui_bold, cursor="hand2", wraplength=640)
         self.pb_title.pack(fill="x", padx=12, pady=(8, 2))
@@ -1912,6 +2270,7 @@ class IDE:
         self.body = body
         self.lnums = tk.Canvas(body, width=58, bg=C["bg"], highlightthickness=0, bd=0)
         self.lnums.pack(side="left", fill="y")
+        tk.Frame(body, width=1, bg=C["line"]).pack(side="left", fill="y")
         self.vs = ttk.Scrollbar(body, orient="vertical", style="Dark.Vertical.TScrollbar")
         self.hs = ttk.Scrollbar(left, orient="horizontal", style="Dark.Horizontal.TScrollbar")
         self.vs.pack(side="right", fill="y")
@@ -2073,7 +2432,7 @@ class IDE:
         t = tk.Text(self.body, wrap="none", undo=True, maxundo=-1, autoseparators=True, font=self.font,
                     bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], selectbackground=C["sel"],
                     selectforeground=C["sel_fg"], inactiveselectbackground=C["inactive_sel"], bd=0, highlightthickness=0,
-                    padx=8, pady=4, tabs=(self.font.measure(" " * 4),))
+                    padx=8, pady=6, spacing1=1, spacing3=1, insertwidth=2, tabs=(self.font.measure(" " * 4),))
 
         def ysc(a, b):
             if self.doc.text is t:
@@ -2480,8 +2839,8 @@ class IDE:
             t.tag_raise("sel")
 
     def build_ac(self):
-        self.ac = tk.Listbox(self.body.master, height=1, bg=C["panel"], fg=C["text"], selectbackground=C["accent"],
-                             selectforeground="#fff", activestyle="none", bd=0, highlightthickness=1,
+        self.ac = tk.Listbox(self.body.master, height=1, bg=C["panel"], fg=C["text"], selectbackground=C["sel"],
+                             selectforeground=C["sel_fg"], activestyle="none", bd=0, highlightthickness=1,
                              highlightbackground=C["line"], font=self.font, exportselection=False, takefocus=0)
         self.ac.bind("<ButtonRelease-1>", lambda e: (self.ac_accept(), "break")[1])
         self.sigfont = self.font.copy()
@@ -2645,8 +3004,12 @@ class IDE:
                 ("Zoom in", "Ctrl++", lambda: self.zoom(1)), ("Zoom out", "Ctrl+-", lambda: self.zoom(-1)),
                 ("Clear output", "", self.clear_out), ("Go to symbol", "Ctrl+R", self.open_symbols),
                 ("Go to definition", "F12", self.goto_definition), ("Fix all problems", "", self.fix_all),
-                ("Switch light / dark theme", "", self.toggle_theme),
+                ("Choose theme\u2026", "", self.choose_theme),
+                ("Create your own theme\u2026", "", self.new_theme),
+                ("Open themes folder", "", self.open_themes_folder),
+                ("Reload themes", "", self.reload_themes),
                 ("Command-line arguments\u2026", "", self.set_args), ("Welcome guide", "", self.show_guide)]
+        cmds += [("Theme: " + n, "", lambda n=n: self.set_theme(n)) for n, _k, _p in list_themes()]
         cmds += [("Example: " + n, "", lambda c=c: self.load_example(c)) for n, c in EXAMPLES]
         if items is not None:
             cmds = items
@@ -2660,7 +3023,7 @@ class IDE:
         ent = tk.Entry(inner, bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], relief="flat", font=self.font,
                        highlightthickness=0)
         ent.pack(fill="x", padx=10, pady=10, ipady=6)
-        lb = tk.Listbox(inner, bg=C["panel"], fg=C["text"], selectbackground=C["accent"], selectforeground="#fff",
+        lb = tk.Listbox(inner, bg=C["panel"], fg=C["text"], selectbackground=C["sel"], selectforeground=C["sel_fg"],
                         activestyle="none", bd=0, highlightthickness=0, font=self.ui_font, exportselection=False)
         lb.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         shown = []
@@ -2782,8 +3145,11 @@ class IDE:
         self._chk_job = None
         src = self.get_src()
         self._diag_src = src
-        d = check_syntax(src)
-        self.diags = [d] if d else static_check(src, self.same_py)
+        if self.path and not self.path.lower().endswith((".py", ".pyw")):
+            self.diags = []
+        else:
+            d = check_syntax(src)
+            self.diags = [d] if d else static_check(src, self.same_py)
         self.mark_error()
         self.update_problem()
         self.redraw_lnums()
@@ -2984,7 +3350,7 @@ class IDE:
             y = info[1]
             n = int(i.split(".")[0])
             color = C["red2"] if n in errlines else (C["gutter_cur"] if n == cur else C["gutter"])
-            c.create_text(50, y + 1, anchor="ne", text=str(n), fill=color, font=self.font)
+            c.create_text(50, y + 2, anchor="ne", text=str(n), fill=color, font=self.font)
             r = info[3] // 2 + y
             if n in errlines:
                 c.create_oval(10, r - 4, 18, r + 4, fill=C["err"], outline="")
@@ -3586,26 +3952,250 @@ class IDE:
     def show_whats_new(self):
         messagebox.showinfo(f"What's new in PyIDE {APP_VERSION}", WHATS_NEW[APP_VERSION])
 
-    def toggle_theme(self):
-        new = "dark" if self.settings.get("theme", "dark") == "light" else "light"
-        if not messagebox.askokcancel(APP, f"PyIDE restarts to switch to the {new} theme. "
-                                           "Your open files come back.\n\nContinue?"):
-            return
-        if not self.maybe_save_all():
-            return
-        self.settings["theme"] = new
-        self.save_session()
-        self.stop()
-        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
-        cmd = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(sys.argv[0])]
+    def theme_sig(self):
+        p = CURRENT.get("path")
+        if not p:
+            return None
         try:
-            subprocess.Popen(cmd, env=env, close_fds=True)
-        except OSError as ex:
-            messagebox.showerror(APP, f"Could not restart PyIDE:\n{ex}")
+            st = os.stat(p)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return ("gone",)
+
+    def style_ttk(self):
+        st = ttk.Style()
+        try:
+            st.theme_use("clam")
+        except tk.TclError:
+            pass
+        for o in ("Vertical", "Horizontal"):
+            name = f"Dark.{o}.TScrollbar"
+            st.configure(name, troughcolor=C["bg"], background=C["scroll"], bordercolor=C["bg"],
+                         arrowcolor=C["scroll_arrow"], lightcolor=C["scroll"], darkcolor=C["scroll"])
+            st.map(name, background=[("active", C["scroll_arrow"])])
+
+    def retheme(self):
+        self.style_ttk()
+
+        def lookup(key):
+            return SYN[key[4:]] if key.startswith("syn:") else C[key]
+
+        def paint(w):
+            d = w.__dict__
+            for _opt, (key, spell) in list(d.get("_tkey", {}).items()):
+                try:
+                    w.configure(**{spell: lookup(key)})
+                except (tk.TclError, KeyError):
+                    pass
+            if isinstance(w, tk.Text):
+                for tag, opts in list(d.get("_ttag", {}).items()):
+                    for opt, key in list(opts.items()):
+                        try:
+                            w.tag_configure(tag, **{opt: lookup(key)})
+                        except (tk.TclError, KeyError):
+                            pass
+            try:
+                kids = w.winfo_children()
+            except tk.TclError:
+                return
+            for k in kids:
+                paint(k)
+        paint(self.root)
+        self._tab_sig = None
+        self.refresh_tabs()
+        self.redraw_lnums()
+
+    def set_theme(self, name, save=True):
+        self.theme_name = apply_theme(name)
+        self.theme_var.set(self.theme_name)
+        self.retheme()
+        self.st_theme.config(text="\u25D0 " + self.theme_name)
+        self._tw_sig = self.theme_sig()
+        if save:
+            self.settings["theme"] = self.theme_name
+            save_settings(self.settings)
+
+    def custom_name_for(self, path):
+        customs, _ = load_custom_themes()
+        for n, v in customs.items():
+            if os.path.normcase(v["path"]) == os.path.normcase(path):
+                return n
+        return None
+
+    def fill_theme_menu(self):
+        m = self.theme_menu
+        m.delete(0, "end")
+        self.theme_var.set(self.theme_name)
+        rows = list_themes()
+        for name, _kind, path in rows:
+            if path is None:
+                m.add_radiobutton(label=name, variable=self.theme_var, value=name,
+                                  command=lambda n=name: self.set_theme(n))
+        mine = [r for r in rows if r[2]]
+        if mine:
+            m.add_separator()
+            for name, _kind, path in mine:
+                m.add_radiobutton(label=name, variable=self.theme_var, value=name,
+                                  command=lambda n=name: self.set_theme(n))
+        m.add_separator()
+        m.add_command(label="Choose theme\u2026", command=self.choose_theme)
+        m.add_command(label="Create your own theme\u2026", command=self.new_theme)
+        m.add_command(label="Open themes folder", command=self.open_themes_folder)
+        m.add_command(label="Reload themes", command=self.reload_themes)
+        m.add_command(label="How to make a theme\u2026", command=self.show_theme_guide)
+
+    def choose_theme(self):
+        if self._theme_win is not None:
+            try:
+                self._theme_win.lift()
+                return
+            except tk.TclError:
+                self._theme_win = None
+        r = self.root
+        keep = self.theme_name
+        rows = list_themes()
+        names = [n for n, _k, _p in rows]
+        win = tk.Toplevel(r)
+        self._theme_win = win
+        win.title("Choose a theme")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        win.resizable(False, False)
+        w, h = 460, 460
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2)}"
+                     f"+{r.winfo_rooty() + max(0, (r.winfo_height() - h) // 2)}")
+        fam = self.ui_font.actual("family")
+        tk.Label(win, text="Choose a theme", bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"),
+                 anchor="w").pack(fill="x", padx=22, pady=(18, 0))
+        tk.Label(win, text="The app changes as you move through the list. Enter keeps a theme, Esc goes back.",
+                 bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w", justify="left",
+                 wraplength=w - 44).pack(fill="x", padx=22, pady=(2, 10))
+        sw = tk.Frame(win, bg=C["bg"])
+        sw.pack(fill="x", padx=22, pady=(0, 10))
+        for col in (C["chrome"], C["panel"], C["accent"], C["run"], C["err"],
+                    SYN["k"], SYN["s"], SYN["n"], SYN["f"], SYN["t"]):
+            tk.Frame(sw, width=34, height=18, bg=col).pack(side="left", padx=(0, 4))
+        lb = tk.Listbox(win, bg=C["panel"], fg=C["text"], selectbackground=C["sel"], selectforeground=C["sel_fg"],
+                        activestyle="none", bd=0, highlightthickness=0, font=(fam, 11), exportselection=False,
+                        height=10)
+        lb.pack(fill="both", expand=True, padx=22)
+        for n, k, p in rows:
+            lb.insert("end", f"   {n}      ({k}{', yours' if p else ''})")
+        if keep in names:
+            lb.selection_set(names.index(keep))
+            lb.see(names.index(keep))
+            lb.activate(names.index(keep))
+
+        def close():
+            self._theme_win = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+        def preview(e=None):
+            s = lb.curselection()
+            if s and names[s[0]] != self.theme_name:
+                self.set_theme(names[s[0]], save=False)
+
+        def accept(e=None):
+            s = lb.curselection()
+            self.set_theme(names[s[0]] if s else self.theme_name)
+            close()
+
+        def cancel(e=None):
+            if self.theme_name != keep:
+                self.set_theme(keep, save=False)
+            close()
+        lb.bind("<<ListboxSelect>>", preview)
+        lb.bind("<Double-Button-1>", accept)
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(fill="x", padx=22, pady=14)
+        ok = tk.Button(foot, text="Use this theme", command=accept, bd=0, relief="flat", padx=16, pady=6,
+                       bg=C["run"], fg="#fff", activebackground=C["run_hi"], activeforeground="#fff",
+                       cursor="hand2", font=(fam, 10, "bold"))
+        ok.pack(side="right")
+        tk.Button(foot, text="Cancel", command=cancel, bd=0, relief="flat", padx=14, pady=6, bg=C["btn"],
+                  fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2",
+                  font=(fam, 10)).pack(side="right", padx=(0, 8))
+        tk.Button(foot, text="New theme\u2026", command=lambda: (cancel(), self.new_theme()), bd=0, relief="flat",
+                  padx=14, pady=6, bg=C["btn"], fg=C["text"], activebackground=C["btn_act"],
+                  activeforeground=C["text"], cursor="hand2", font=(fam, 10)).pack(side="left")
+        win.bind("<Return>", accept)
+        win.bind("<Escape>", cancel)
+        win.protocol("WM_DELETE_WINDOW", cancel)
+        lb.focus_set()
+
+    def new_theme(self):
+        name = simpledialog.askstring(APP, "Name for your new theme:", parent=self.root, initialvalue="My theme")
+        if not name or not name.strip():
             return
-        if self.tmpdir:
-            shutil.rmtree(self.tmpdir, ignore_errors=True)
-        self.root.after(200, self.root.destroy)
+        name = name.strip()[:40]
+        folder = themes_dir()
+        stem = re.sub(r"[^A-Za-z0-9 _-]+", "", name).strip().replace(" ", "-").lower() or "my-theme"
+        path = os.path.join(folder, stem + ".json")
+        n = 2
+        while os.path.exists(path):
+            path = os.path.join(folder, f"{stem}-{n}.json")
+            n += 1
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(theme_template(name, CURRENT["kind"]))
+        except OSError as ex:
+            messagebox.showerror(APP, f"Could not create the theme file:\n{ex}")
+            return
+        real = self.custom_name_for(path)
+        if real:
+            self.set_theme(real)
+        self.open_path(path)
+        self.st_problem.config(text="Change a colour and press Ctrl+S. The theme updates as you save")
+
+    def open_themes_folder(self):
+        folder = themes_dir()
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if sys.platform.startswith("win"):
+                os.startfile(folder)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except (OSError, AttributeError):
+            messagebox.showinfo(APP, f"Your themes folder:\n\n{folder}")
+
+    def reload_themes(self):
+        _customs, problems = load_custom_themes()
+        self.set_theme(self.theme_name, save=False)
+        if problems:
+            lines = [f"{fn}: {msg}" for fn, msg in problems[:12]]
+            messagebox.showwarning(APP, "Some theme files have problems:\n\n" + "\n".join(lines))
+        else:
+            self.st_problem.config(text="Themes reloaded")
+
+    def show_theme_guide(self):
+        self.show_guide(page=len(GUIDE) - 1)
+
+    def watch_theme(self):
+        p = CURRENT.get("path")
+        if not p:
+            return
+        sig = self.theme_sig()
+        if sig == self._tw_sig:
+            return
+        self._tw_sig = sig
+        try:
+            with open(p, "r", encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            _n, _k, _c, _s, warns = parse_theme(data, os.path.splitext(os.path.basename(p))[0])
+        except (OSError, ValueError) as ex:
+            self.st_problem.config(text=f"Theme file problem (keeping the old look): {ex}")
+            return
+        real = self.custom_name_for(p)
+        if real:
+            self.set_theme(real)
+            note = f" (ignored: {warns[0]})" if warns else ""
+            self.st_problem.config(text=f"Theme updated{note}")
 
     def open_symbols(self):
         items = [("    " * (ind // 4) + f"{kind} {name}", f"line {line}", lambda ln=line: self.goto_line(ln))
@@ -3840,6 +4430,10 @@ class IDE:
         if self._ver is not None and not self._ver_shown:
             self._ver_shown = True
             self.st_ver.config(text=f"Python {self._ver}" if self._ver != "-" else "Python not found")
+        self._tw += 1
+        if self._tw >= 33:
+            self._tw = 0
+            self.watch_theme()
         self.root.after(30, self.poll)
 
     def clean_err(self, s):
