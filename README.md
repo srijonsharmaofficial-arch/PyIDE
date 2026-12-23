@@ -12,7 +12,15 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
-## What is new in 1.3.0
+## What is new in 1.4.0
+
+- **Support button.** Report a problem or suggest a feature: your browser opens a GitHub issue with PyIDE's version, Python and system details already filled in. Also copies system info and shows the error log.
+- **Crash recovery.** Unsaved work is saved in the background every 20 seconds. If PyIDE or the computer stops unexpectedly, PyIDE offers to restore it.
+- **Line editing.** Move lines (Alt+Up/Down), duplicate (Ctrl+Shift+D), delete (Ctrl+Shift+K), go to line (Ctrl+G).
+- **Word wrap** (View menu), a **Copy** button for the output, and your zoom level is remembered.
+- **Unexpected errors** are written to a log and can be reported in one click.
+
+## What was new in 1.3.0
 
 - **Themes.** Eight built-in themes (Dark, Light, Midnight, Dracula, Nord, Monokai, Solarized Light, High Contrast). Choose one in View > Theme or click the theme name in the status bar. It changes at once, no restart, and a preview shows as you move through the list.
 - **Make your own theme.** View > Theme > Create your own theme saves a ready-made file and opens it. Edit and save, and the app updates live. See [THEMES.md](THEMES.md).
@@ -34,7 +42,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - PyIDE checks this repository's latest GitHub Release when it starts. When a newer version exists, an
   amber **Update** button appears in the toolbar. One click downloads the new installer, closes PyIDE and
   opens the installer, which upgrades the app in place. Settings and files are kept.
-- To publish an update: `git tag v1.3.0 && git push origin v1.3.0`. GitHub builds the installer and attaches it.
+- To publish an update: `git tag v1.4.0 && git push origin v1.4.0`. GitHub builds the installer and attaches it.
 
 ## Editor
 
@@ -100,6 +108,9 @@ python pyide.py path/to/script.py
 | Tab / Shift+Tab | Indent / dedent |
 | Ctrl+/ | Comment or uncomment lines |
 | Ctrl + / Ctrl - | Zoom |
+| Alt+Up / Alt+Down | Move line(s) |
+| Ctrl+Shift+D / Ctrl+Shift+K | Duplicate / delete line |
+| Ctrl+G | Go to line |
 
 Programs that call `input()` read from the **Input** box under the output. Press
 Ctrl+D in that box to end the input.

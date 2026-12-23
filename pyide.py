@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import types
+import urllib.parse
 import urllib.request
 import warnings
 import webbrowser
@@ -28,7 +29,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -1918,6 +1919,150 @@ def active_param(params, idx):
     return real[-1] if params[real[-1]].startswith("*") else None
 
 
+_DOC_N = itertools.count(1)
+
+
+def _split_lines(src):
+    trail = src.endswith("\n")
+    body = src[:-1] if trail else src
+    return body.split("\n"), trail
+
+
+def _join_lines(lines, trail):
+    return "\n".join(lines) + ("\n" if trail else "")
+
+
+def move_block(src, la, lb, d):
+    lines, trail = _split_lines(src)
+    n = len(lines)
+    la, lb = max(1, la), min(n, lb)
+    if la > lb:
+        return None
+    if d < 0:
+        if la <= 1:
+            return None
+        lines[la - 2:lb] = lines[la - 1:lb] + [lines[la - 2]]
+        return _join_lines(lines, trail), la - 1, lb - 1
+    if lb >= n:
+        return None
+    lines[la - 1:lb + 1] = [lines[lb]] + lines[la - 1:lb]
+    return _join_lines(lines, trail), la + 1, lb + 1
+
+
+def duplicate_block(src, la, lb):
+    lines, trail = _split_lines(src)
+    n = len(lines)
+    la, lb = max(1, la), min(n, lb)
+    if la > lb:
+        return None
+    k = lb - la + 1
+    lines[lb:lb] = lines[la - 1:lb]
+    return _join_lines(lines, trail), la + k, lb + k
+
+
+def delete_block(src, la, lb):
+    lines, trail = _split_lines(src)
+    n = len(lines)
+    la, lb = max(1, la), min(n, lb)
+    if la > lb:
+        return None
+    del lines[la - 1:lb]
+    if not lines:
+        return ("", 1, 1)
+    return _join_lines(lines, trail), min(la, len(lines)), min(la, len(lines))
+
+
+def support_info(py_version=None):
+    import platform
+    return "\n".join([
+        f"PyIDE {APP_VERSION}",
+        f"Python: {py_version or 'not found'}",
+        f"System: {platform.platform()}",
+        f"Theme: {CURRENT.get('name', '')}",
+        f"Installed app: {'yes' if getattr(sys, 'frozen', False) else 'no (running from source)'}",
+    ])
+
+
+def issue_url(repo, title, body):
+    q = urllib.parse.urlencode({"title": title, "body": body[:2500]}, quote_via=urllib.parse.quote)
+    return f"https://github.com/{repo}/issues/new?{q}"
+
+
+def report_body(kind, extra=""):
+    if kind == "feature":
+        head = "**What would you like PyIDE to do?**\n\n\n**Why would it help?**\n\n\n"
+    else:
+        head = "**What happened?**\n\n\n**What did you expect?**\n\n\n**Steps to reproduce**\n1. \n\n"
+    if extra:
+        head += "**Error**\n```\n" + extra.strip()[-1200:] + "\n```\n\n"
+    return head + "---\n" + support_info()
+
+
+def log_path():
+    return os.path.join(os.path.dirname(settings_path()), "errors.log")
+
+
+def log_error(text):
+    try:
+        p = log_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        old = ""
+        if os.path.exists(p):
+            with open(p, encoding="utf-8", errors="replace") as f:
+                old = f.read()[-150000:]
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(old + f"\n=== {stamp}  PyIDE {APP_VERSION}\n{text.rstrip()}\n")
+    except OSError:
+        pass
+
+
+def recovery_dir():
+    return os.path.join(os.path.dirname(settings_path()), "recovery")
+
+
+def write_recovery(items, folder=None):
+    folder = folder or recovery_dir()
+    keep = set()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for key, path, text in items:
+            fn = f"{key}.json"
+            keep.add(fn)
+            with open(os.path.join(folder, fn), "w", encoding="utf-8") as f:
+                json.dump({"path": path, "text": text}, f)
+        for fn in os.listdir(folder):
+            if fn.endswith(".json") and fn not in keep:
+                os.remove(os.path.join(folder, fn))
+    except OSError:
+        pass
+
+
+def read_recovery(folder=None):
+    folder = folder or recovery_dir()
+    out = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, fn), encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and isinstance(d.get("text"), str) and d["text"].strip():
+                p = d.get("path")
+                out.append((p if isinstance(p, str) else None, d["text"]))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def clear_recovery(folder=None):
+    write_recovery([], folder)
+
+
 def settings_path():
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "PyIDE", "settings.json")
@@ -1947,6 +2092,13 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.4.0": (
+        "\u2022  A Support button: report a problem or suggest a feature with the details filled in\n"
+        "\u2022  Unsaved work is recovered if PyIDE or your computer crashes\n"
+        "\u2022  Line editing: move (Alt+Up/Down), duplicate (Ctrl+Shift+D), delete (Ctrl+Shift+K), go to line (Ctrl+G)\n"
+        "\u2022  Word wrap (View menu) and a Copy button for the output\n"
+        "\u2022  Your zoom level is remembered\n"
+        "\u2022  Unexpected errors are saved to a log and can be reported in one click"),
     "1.3.0": (
         "\u2022  8 built-in themes: Dark, Light, Midnight, Dracula, Nord, Monokai, Solarized Light, High Contrast\n"
         "\u2022  Pick one in View \u25B8 Theme, or click the theme name in the bottom bar. It changes instantly\n"
@@ -1987,7 +2139,9 @@ GUIDE = [
      "Find / replace:   Ctrl+F   Ctrl+H\n"
      "Everything:   Ctrl+Shift+P opens the command palette\n"
      "Comment lines:   Ctrl+/        Zoom:   Ctrl + and Ctrl -\n"
-     "Jump:   Ctrl+R symbols in this file   F12 or Ctrl+click go to definition\n"
+     "Jump:   Ctrl+R symbols in this file   F12 or Ctrl+click go to definition   Ctrl+G go to line\n"
+     "Lines:   Alt+Up / Alt+Down move   Ctrl+Shift+D duplicate   Ctrl+Shift+K delete\n"
+     "Stuck?   The Support button reports a problem for you.\n"
      "Suggestions pop up as you type: Up/Down to choose, Enter or Tab to accept.",
      None),
     ("5.  Make it yours",
@@ -2002,6 +2156,7 @@ GUIDE = [
 
 class Doc:
     def __init__(self):
+        self.key = f"d{next(_DOC_N)}"
         self.text = None
         self.path = None
         self.dirty = False
@@ -2032,6 +2187,10 @@ class IDE:
         self._tw = 0
         self._tw_sig = None
         self._theme_win = None
+        self._support_win = None
+        self._ar = 0
+        self._rec_sig = None
+        self._rec_pending = False
         self.recent = [x for x in self.settings.get("recent", []) if isinstance(x, str)][:10]
         self._sig_on = False
         self.doc = Doc()
@@ -2085,7 +2244,7 @@ class IDE:
             if f in fams:
                 mono = f
                 break
-        self.font = tkfont.Font(family=mono, size=12)
+        self.font = tkfont.Font(family=mono, size=self.saved_size())
         self.ui_font = tkfont.Font(family="Segoe UI" if "Segoe UI" in fams else "TkDefaultFont", size=10)
 
         root.title(APP)
@@ -2122,6 +2281,7 @@ class IDE:
             root.after(600, self.show_guide)
         elif newer and APP_VERSION in WHATS_NEW:
             root.after(600, self.show_whats_new)
+        root.after(900, self.offer_recovery)
         root.after(2500, self.check_update)
 
     def build_menu(self):
@@ -2142,6 +2302,12 @@ class IDE:
         ed.add_command(label="Toggle comment", accelerator="Ctrl+/", command=self.toggle_comment)
         ed.add_command(label="Fix all problems", command=self.fix_all)
         ed.add_separator()
+        ed.add_command(label="Move line up", accelerator="Alt+Up", command=self.move_up)
+        ed.add_command(label="Move line down", accelerator="Alt+Down", command=self.move_down)
+        ed.add_command(label="Duplicate line", accelerator="Ctrl+Shift+D", command=self.dup_lines)
+        ed.add_command(label="Delete line", accelerator="Ctrl+Shift+K", command=self.del_lines)
+        ed.add_separator()
+        ed.add_command(label="Go to line\u2026", accelerator="Ctrl+G", command=self.ask_goto_line)
         ed.add_command(label="Go to symbol\u2026", accelerator="Ctrl+R", command=self.open_symbols)
         ed.add_command(label="Go to definition", accelerator="F12", command=self.goto_definition)
         ed.add_separator()
@@ -2152,6 +2318,8 @@ class IDE:
         self.theme_menu = tk.Menu(vw, tearoff=0, postcommand=self.fill_theme_menu)
         vw.add_cascade(label="Theme", menu=self.theme_menu)
         vw.add_separator()
+        self.wrap_var = tk.BooleanVar(value=bool(self.settings.get("wrap")))
+        vw.add_checkbutton(label="Word wrap", variable=self.wrap_var, command=self.toggle_wrap)
         vw.add_command(label="Zoom in", accelerator="Ctrl++", command=lambda: self.zoom(1))
         vw.add_command(label="Zoom out", accelerator="Ctrl+-", command=lambda: self.zoom(-1))
         m.add_cascade(label="View", menu=vw)
@@ -2171,6 +2339,7 @@ class IDE:
         m.add_cascade(label="Examples", menu=e)
         h = tk.Menu(m, tearoff=0)
         h.add_command(label="Welcome guide", command=self.show_guide)
+        h.add_command(label="Support\u2026", command=self.open_support)
         h.add_command(label="How to make your own theme", command=self.show_theme_guide)
         h.add_command(label="Check for updates\u2026", command=lambda: self.check_update(True))
         h.add_separator()
@@ -2214,6 +2383,8 @@ class IDE:
         self.upd_btn = self.btn(top, "", self.do_update, bg="#b7791f", fg="#fff", bold=True, hover="#d69e2e")
         self.step_btn = self.btn(top, "Step through  (F8)", self.start_step)
         self.step_btn.pack(side="right", padx=(0, 8))
+        self.support_btn = self.btn(top, "Support", self.open_support)
+        self.support_btn.pack(side="right", padx=(0, 8))
         self.title_lbl = tk.Label(top, text="", bg=C["chrome"], fg=C["dim"], font=self.ui_font)
         self.title_lbl.pack(side="left", padx=14)
 
@@ -2290,6 +2461,9 @@ class IDE:
         clr = tk.Label(head, text="Clear", bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=12, cursor="hand2")
         clr.pack(side="right")
         clr.bind("<Button-1>", lambda e: self.clear_out())
+        cpy = tk.Label(head, text="Copy", bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=12, cursor="hand2")
+        cpy.pack(side="right")
+        cpy.bind("<Button-1>", lambda e: self.copy_out())
 
         inp = tk.Frame(right, bg=C["chrome"], padx=10, pady=8)
         inp.pack(side="bottom", fill="x")
@@ -2366,6 +2540,12 @@ class IDE:
         self._bold = f
         return f
 
+    def saved_size(self):
+        try:
+            return min(32, max(8, int(self.settings.get("font_size", 12))))
+        except (TypeError, ValueError):
+            return 12
+
     def apply_font(self):
         for d in self.docs:
             if d.text is not None:
@@ -2383,6 +2563,7 @@ class IDE:
         both("<Control-Return>", self.run)
         both("<Shift-F5>", self.stop)
         both("<F8>", self.start_step)
+        both("<Control-g>", self.ask_goto_line)
         both("<Control-r>", self.open_symbols)
         both("<F12>", self.goto_definition)
         both("<Control-f>", self.open_find)
@@ -2423,13 +2604,17 @@ class IDE:
         t.bind("<ButtonRelease-1>", lambda e: self.update_cursor())
         t.bind("<Configure>", lambda e: self.redraw_lnums())
         t.bind("<Control-slash>", self.toggle_comment)
+        t.bind("<Alt-Up>", self.move_up)
+        t.bind("<Alt-Down>", self.move_down)
+        t.bind("<Control-D>", self.dup_lines)
+        t.bind("<Control-K>", self.del_lines)
         t.bind("<Control-Button-1>", self.on_ctrl_click)
         t.bind("<Control-MouseWheel>", lambda e: (self.zoom(1 if e.delta > 0 else -1), "break")[1])
         for seq, fn in self._both:
             t.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
 
     def make_text(self):
-        t = tk.Text(self.body, wrap="none", undo=True, maxundo=-1, autoseparators=True, font=self.font,
+        t = tk.Text(self.body, wrap="word" if self.settings.get("wrap") else "none", undo=True, maxundo=-1, autoseparators=True, font=self.font,
                     bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], selectbackground=C["sel"],
                     selectforeground=C["sel_fg"], inactiveselectbackground=C["inactive_sel"], bd=0, highlightthickness=0,
                     padx=8, pady=6, spacing1=1, spacing3=1, insertwidth=2, tabs=(self.font.measure(" " * 4),))
@@ -2575,6 +2760,8 @@ class IDE:
     def zoom(self, d):
         self.font.configure(size=min(32, max(8, self.font.cget("size") + d)))
         self.sigfont.configure(size=self.font.cget("size"))
+        self.settings["font_size"] = int(self.font.cget("size"))
+        save_settings(self.settings)
         self.apply_font()
         self.redraw_lnums()
 
@@ -3004,6 +3191,11 @@ class IDE:
                 ("Zoom in", "Ctrl++", lambda: self.zoom(1)), ("Zoom out", "Ctrl+-", lambda: self.zoom(-1)),
                 ("Clear output", "", self.clear_out), ("Go to symbol", "Ctrl+R", self.open_symbols),
                 ("Go to definition", "F12", self.goto_definition), ("Fix all problems", "", self.fix_all),
+                ("Support", "", self.open_support), ("Duplicate line", "Ctrl+Shift+D", self.dup_lines),
+                ("Move line up", "Alt+Up", self.move_up), ("Move line down", "Alt+Down", self.move_down),
+                ("Delete line", "Ctrl+Shift+K", self.del_lines), ("Go to line\u2026", "Ctrl+G", self.ask_goto_line),
+                ("Word wrap", "", lambda: (self.wrap_var.set(not self.wrap_var.get()), self.toggle_wrap())),
+                ("Copy output", "", self.copy_out),
                 ("Choose theme\u2026", "", self.choose_theme),
                 ("Create your own theme\u2026", "", self.new_theme),
                 ("Open themes folder", "", self.open_themes_folder),
@@ -4197,6 +4389,172 @@ class IDE:
             note = f" (ignored: {warns[0]})" if warns else ""
             self.st_problem.config(text=f"Theme updated{note}")
 
+    def line_op(self, fn):
+        t = self.text
+        la, lb, had = self.sel_lines()
+        col = int(t.index("insert").split(".")[1])
+        old = self.get_src()
+        r = fn(old, la, lb)
+        if r:
+            new, a, b = r
+            self.replace_buffer(old, new)
+            t.tag_remove("sel", "1.0", "end")
+            if had:
+                t.tag_add("sel", f"{a}.0", f"{b}.end")
+                t.mark_set("insert", f"{b}.end")
+            else:
+                t.mark_set("insert", f"{a}.{col}")
+            t.see("insert")
+        return "break"
+
+    def move_up(self, e=None):
+        return self.line_op(lambda s, a, b: move_block(s, a, b, -1))
+
+    def move_down(self, e=None):
+        return self.line_op(lambda s, a, b: move_block(s, a, b, 1))
+
+    def dup_lines(self, e=None):
+        return self.line_op(duplicate_block)
+
+    def del_lines(self, e=None):
+        return self.line_op(delete_block)
+
+    def ask_goto_line(self):
+        n = simpledialog.askinteger(APP, "Go to line:", parent=self.root, minvalue=1)
+        if n:
+            self.goto_line(n)
+
+    def toggle_wrap(self):
+        on = bool(self.wrap_var.get())
+        self.settings["wrap"] = on
+        save_settings(self.settings)
+        for d in self.docs:
+            d.text.config(wrap="word" if on else "none")
+        self.redraw_lnums()
+
+    def copy_out(self):
+        s = self.out.get("1.0", "end-1c")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(s)
+        self.st_problem.config(text="Output copied")
+
+    def autosave(self):
+        if self._rec_pending:
+            return
+        items = [(d.key, d.path, d.text.get("1.0", "end-1c")) for d in self.docs if d.dirty]
+        sig = tuple((k, hash(t)) for k, _p, t in items)
+        if sig == self._rec_sig:
+            return
+        self._rec_sig = sig
+        write_recovery(items)
+
+    def offer_recovery(self):
+        items = read_recovery()
+        if not items:
+            return
+        self._rec_pending = True
+        names = ", ".join(os.path.basename(p) if p else "Untitled" for p, _t in items[:5])
+        ok = messagebox.askyesno(APP, f"PyIDE did not close normally last time.\n\n"
+                                      f"Restore {len(items)} unsaved file(s)?\n{names}")
+        if ok:
+            for path, text in items:
+                same = next((d for d in self.docs if path and d.path and
+                             os.path.normcase(d.path) == os.path.normcase(path)), None)
+                if same:
+                    self.switch_to(same)
+                    self.replace_buffer(self.get_src(), text)
+                else:
+                    d = self.new_doc(text, path)
+                    d.dirty = True
+            self.update_title()
+        clear_recovery()
+        self._rec_pending = False
+
+    def open_support(self):
+        if self._support_win is not None:
+            try:
+                self._support_win.lift()
+                return
+            except tk.TclError:
+                self._support_win = None
+        r = self.root
+        win = tk.Toplevel(r)
+        self._support_win = win
+        win.title("PyIDE Support")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        win.resizable(False, False)
+        w, h = 520, 500
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2)}"
+                     f"+{r.winfo_rooty() + max(0, (r.winfo_height() - h) // 2)}")
+        fam = self.ui_font.actual("family")
+
+        def close(e=None):
+            self._support_win = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+        tk.Label(win, text="Need a hand?", bg=C["bg"], fg=C["text"], font=(fam, 16, "bold"),
+                 anchor="w").pack(fill="x", padx=24, pady=(20, 0))
+        tk.Label(win, text="Pick what fits. Reports open in your browser with the details already filled in.",
+                 bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w", justify="left",
+                 wraplength=w - 48).pack(fill="x", padx=24, pady=(2, 12))
+        rows = [
+            ("Report a problem", "Something broke or looks wrong", lambda: self.send_report("bug")),
+            ("Suggest a feature", "Tell us what PyIDE should do next", lambda: self.send_report("feature")),
+            ("Copy system info", "Paste it into any message to us", self.copy_info),
+            ("Show the error log", "Unexpected errors are saved here", self.show_log),
+            ("Welcome guide", "The quick tour and the keys", lambda: (close(), self.show_guide())),
+            ("Check for updates", "See if a newer version is out", lambda: (close(), self.check_update(True))),
+            ("Open settings folder", "Settings, your themes, the error log", self.open_data_folder),
+        ]
+        for label, desc, fn in rows:
+            row = tk.Frame(win, bg=C["bg"])
+            row.pack(fill="x", padx=24, pady=3)
+            tk.Button(row, text=label, command=fn, bd=0, relief="flat", padx=12, pady=6, width=20, anchor="w",
+                      bg=C["btn"], fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"],
+                      cursor="hand2", font=(fam, 10, "bold")).pack(side="left")
+            tk.Label(row, text=desc, bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w",
+                     padx=12).pack(side="left", fill="x")
+        tk.Label(win, text=support_info(self.py_version), bg=C["panel"], fg=C["dim"], font=self.font,
+                 anchor="w", justify="left", padx=14, pady=10).pack(fill="x", padx=24, pady=(14, 0))
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", close)
+
+    def send_report(self, kind):
+        if not GITHUB_REPO:
+            messagebox.showinfo(APP, "This copy of PyIDE was not built with a GitHub address, so it cannot open "
+                                     "a report page. Use \"Copy system info\" and send it with your message.")
+            return
+        title = "Feature request: " if kind == "feature" else "Problem: "
+        webbrowser.open(issue_url(GITHUB_REPO, title, report_body(kind)))
+
+    def copy_info(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(support_info(self.py_version))
+        self.st_problem.config(text="System info copied")
+
+    def show_log(self):
+        p = log_path()
+        if not os.path.exists(p):
+            messagebox.showinfo(APP, "No unexpected errors have been recorded. That is good news.")
+            return
+        self.open_path(p, remember=False)
+
+    def open_data_folder(self):
+        folder = os.path.dirname(settings_path())
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if sys.platform.startswith("win"):
+                os.startfile(folder)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except (OSError, AttributeError):
+            messagebox.showinfo(APP, f"Your settings folder:\n\n{folder}")
+
     def open_symbols(self):
         items = [("    " * (ind // 4) + f"{kind} {name}", f"line {line}", lambda ln=line: self.goto_line(ln))
                  for kind, name, line, ind in symbols(self.get_src())]
@@ -4434,6 +4792,10 @@ class IDE:
         if self._tw >= 33:
             self._tw = 0
             self.watch_theme()
+        self._ar += 1
+        if self._ar >= 660:
+            self._ar = 0
+            self.autosave()
         self.root.after(30, self.poll)
 
     def clean_err(self, s):
@@ -4526,6 +4888,7 @@ class IDE:
         if not self.maybe_save_all():
             return
         self.save_session()
+        clear_recovery()
         self.stop()
         if self.tmpdir:
             shutil.rmtree(self.tmpdir, ignore_errors=True)
@@ -4548,8 +4911,14 @@ def main():
     def report(exc, val, tb):
         import traceback
         text = "".join(traceback.format_exception(exc, val, tb))
+        log_error(text)
         try:
-            messagebox.showerror(APP + " - unexpected error", text[-1800:])
+            if GITHUB_REPO:
+                if messagebox.askyesno(APP + " - unexpected error", text[-1200:] +
+                                       "\n\nOpen a pre-filled problem report on GitHub?"):
+                    webbrowser.open(issue_url(GITHUB_REPO, "Problem: unexpected error", report_body("bug", text)))
+            else:
+                messagebox.showerror(APP + " - unexpected error", text[-1800:])
         except Exception:
             pass
 
