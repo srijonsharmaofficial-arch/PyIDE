@@ -7,3 +7,4 @@ installer/Output/
 .venv/
 build_tmp/
 build_windows.bat
+versions/

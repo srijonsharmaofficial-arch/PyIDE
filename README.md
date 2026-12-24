@@ -12,7 +12,23 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
-## What is new in 1.4.0
+## What is new in 1.5.0
+
+- **Projects.** Open a folder (Ctrl+Shift+O) and browse it in a sidebar (Ctrl+B). Ctrl+P opens any file by typing part of its name. Right-click the sidebar to create, rename or delete files. One file can be the project's main file (Project menu).
+- **Search and rename.** Ctrl+Shift+F searches every file in the project (plain text, whole word or regular expression). F2 renames a variable, function or class everywhere it is used.
+- **A real debugger.** Click beside a line number or press F9 for a breakpoint, then F6. Step over (F10), into (F11) and out (Shift+F11); see local and global variables, the call stack, and add Watch expressions.
+- **Console.** Ctrl+` opens an interactive Python console next to the output. "Load this file" brings your code into it.
+- **Environments and packages.** Create a virtual environment for the project and manage its packages (install, uninstall) from the Project menu.
+- **Smarter code help.** Unused imports and variables are dimmed (click the count in the status bar), one click removes unused imports, Alt+Shift+F tidies spacing safely, and F1 explains selected code in plain words.
+- **Snippets.** Type `forr`, `deff`, `tryex`, `ifmain`... and press Tab. Add your own in `snippets.json` (Settings > Your snippets file).
+- **Outline and TODO list** (Ctrl+Shift+L). Every class and function in the file, or every TODO/FIXME comment in the project. Click one to jump to it.
+- **Tests** (F7). Runs unittest (or pytest, if your project uses it) and lists passed and failed tests. Click an error line to open the file.
+- **Git panel** (Ctrl+Shift+G). See changed files, stage, view the diff, commit, pull and push. Green and orange bars in the gutter show lines changed since the last commit.
+- **Split view** (Ctrl+\\) shows a second file beside the one you edit (read only). A **minimap** shows the whole file at a glance; click it to jump.
+- **Run history** in the Run menu lists recent runs with their time; pick one to run it again.
+- **Settings window** (Ctrl+,): font, font size, word wrap, auto-closing brackets, autosave of project files.
+
+## What was new in 1.4.0
 
 - **Support button.** Report a problem or suggest a feature: your browser opens a GitHub issue with PyIDE's version, Python and system details already filled in. Also copies system info and shows the error log.
 - **Crash recovery.** Unsaved work is saved in the background every 20 seconds. If PyIDE or the computer stops unexpectedly, PyIDE offers to restore it.
@@ -42,7 +58,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - PyIDE checks this repository's latest GitHub Release when it starts. When a newer version exists, an
   amber **Update** button appears in the toolbar. One click downloads the new installer, closes PyIDE and
   opens the installer, which upgrades the app in place. Settings and files are kept.
-- To publish an update: `git tag v1.4.0 && git push origin v1.4.0`. GitHub builds the installer and attaches it.
+- To publish an update: `git tag v1.5.0 && git push origin v1.5.0`. GitHub builds the installer and attaches it.
 
 ## Editor
 
@@ -111,6 +127,17 @@ python pyide.py path/to/script.py
 | Alt+Up / Alt+Down | Move line(s) |
 | Ctrl+Shift+D / Ctrl+Shift+K | Duplicate / delete line |
 | Ctrl+G | Go to line |
+| F6 / F9 | Debug / toggle breakpoint |
+| F10 / F11 / Shift+F11 | Step over / into / out |
+| Ctrl+Shift+O / Ctrl+B / Ctrl+P | Open folder / sidebar / quick open |
+| Ctrl+Shift+F | Search in files |
+| F2 / F1 | Rename symbol / explain code |
+| Alt+Shift+F | Format code |
+| Ctrl+` | Console |
+| Ctrl+, | Settings |
+| F7 | Run tests |
+| Ctrl+Shift+L / Ctrl+Shift+G | Outline and TODOs / Git |
+| Ctrl+\\ | Split view |
 
 Programs that call `input()` read from the **Input** box under the output. Press
 Ctrl+D in that box to end the input.

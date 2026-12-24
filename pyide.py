@@ -12,6 +12,9 @@ import queue
 import re
 import shlex
 import shutil
+import socket
+import io
+import tokenize as tokenize_mod
 import subprocess
 import sys
 import tempfile
@@ -29,7 +32,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -2063,6 +2066,1079 @@ def clear_recovery(folder=None):
     write_recovery([], folder)
 
 
+IGNORE_DIRS = {".git", "__pycache__", ".venv", "venv", "env", "node_modules", ".idea", ".vscode", "build", "dist",
+               ".mypy_cache", ".pytest_cache", "site-packages", ".tox", ".ruff_cache"}
+BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".7z", ".exe", ".dll",
+              ".so", ".pyc", ".pyd", ".class", ".jar", ".mp3", ".mp4", ".wav", ".avi", ".mov", ".ttf", ".otf",
+              ".woff", ".woff2", ".sqlite", ".db", ".bin", ".dat", ".docx", ".xlsx", ".pptx", ".whl"}
+
+
+def _skip_dir(name):
+    return name in IGNORE_DIRS or name.endswith(".egg-info")
+
+
+def scan_tree(root, expanded):
+    rows = []
+
+    def walk(folder, depth):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return
+        dirs, files = [], []
+        for n in names:
+            p = os.path.join(folder, n)
+            if os.path.isdir(p):
+                if not n.startswith(".") and not _skip_dir(n):
+                    dirs.append(n)
+            elif n != ".DS_Store" and not n.endswith(".pyc"):
+                files.append(n)
+        for n in sorted(dirs, key=str.lower):
+            p = os.path.join(folder, n)
+            rows.append((p, depth, True))
+            if p in expanded:
+                walk(p, depth + 1)
+        for n in sorted(files, key=str.lower):
+            rows.append((os.path.join(folder, n), depth, False))
+    walk(root, 0)
+    return rows
+
+
+def project_files(root, limit=5000):
+    out = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not _skip_dir(d))
+        for n in sorted(files):
+            if os.path.splitext(n)[1].lower() in BINARY_EXT or n == ".DS_Store":
+                continue
+            out.append(os.path.relpath(os.path.join(folder, n), root).replace("\\", "/"))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def fuzzy_score(q, s):
+    q, sl = q.lower(), s.lower()
+    pos, score = -1, 0.0
+    for ch in q:
+        j = sl.find(ch, pos + 1)
+        if j < 0:
+            return None
+        score += j - pos - 1
+        if j == 0 or sl[j - 1] in "/\\_-. ":
+            score -= 2
+        pos = j
+    base = sl.rsplit("/", 1)[-1]
+    if base.startswith(q):
+        score -= 5
+    elif q in base:
+        score -= 3
+    return score + len(sl) * 0.01
+
+
+def fuzzy_filter(q, items, limit=80):
+    q = q.strip()
+    if not q:
+        return list(items)[:limit]
+    scored = [(fuzzy_score(q, s), s) for s in items]
+    return [s for sc, s in sorted((x for x in scored if x[0] is not None), key=lambda x: (x[0], x[1]))][:limit]
+
+
+def search_project(root, query, case=False, regex=False, whole=False, max_results=400, max_files=4000):
+    if not query:
+        return [], False
+    pat = query if regex else re.escape(query)
+    if whole:
+        pat = r"\b(?:" + pat + r")\b"
+    try:
+        rx = re.compile(pat, 0 if case else re.IGNORECASE)
+    except re.error as ex:
+        raise ValueError(str(ex))
+    out, seen = [], 0
+    for rel in project_files(root, max_files):
+        p = os.path.join(root, rel)
+        try:
+            if os.path.getsize(p) > 1_000_000:
+                continue
+            with open(p, "rb") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        if b"\0" in raw[:2048]:
+            continue
+        seen += 1
+        for i, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
+            if rx.search(line):
+                out.append((rel, i, line.strip()[:200]))
+                if len(out) >= max_results:
+                    return out, True
+    return out, False
+
+
+def valid_name(s):
+    return bool(s) and s.isidentifier() and not keyword.iskeyword(s)
+
+
+def rename_in_source(src, old, new, include_attrs=True):
+    import io
+    import tokenize
+    if not valid_name(new) or old == new:
+        return src, 0
+    starts = line_starts(src)
+    hits = []
+    prev = None
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.NAME and tok.string == old:
+                if include_attrs or not (prev is not None and prev.string == "."):
+                    r, c = tok.start
+                    hits.append(starts[r - 1] + c)
+            if tok.type not in (tokenize.NL, tokenize.COMMENT):
+                prev = tok
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return src, 0
+    for h in reversed(hits):
+        src = src[:h] + new + src[h + len(old):]
+    return src, len(hits)
+
+
+def lint_source(src):
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    used = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Load, ast.Del)):
+            used.add(n.id)
+        elif isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in n.targets):
+            for c in ast.walk(n.value):
+                if isinstance(c, ast.Constant) and isinstance(c.value, str):
+                    used.add(c.value)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 80:
+            if re.fullmatch(r"[A-Za-z_][\w.\[\], ]*", n.value):
+                used.update(re.findall(r"[A-Za-z_]\w*", n.value))
+    out = []
+    lines = src.split("\n")
+
+    def where(node, word):
+        seg = ast.get_source_segment(src, node) or ""
+        m = re.search(r"\b%s\b" % re.escape(word), seg)
+        if not m:
+            return node.lineno, node.col_offset, node.col_offset + len(word)
+        before = seg[:m.start()]
+        ln = node.lineno + before.count("\n")
+        col = (len(before) - before.rfind("\n") - 1) if "\n" in before else node.col_offset + len(before)
+        return ln, col, col + len(word)
+
+    def visit(node, in_try):
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.Import, ast.ImportFrom)) and not in_try:
+                if isinstance(ch, ast.ImportFrom) and ch.module == "__future__":
+                    continue
+                for a in ch.names:
+                    if a.name == "*":
+                        continue
+                    name = a.asname or a.name.split(".")[0]
+                    if name not in used:
+                        ln, c0, c1 = where(ch, name)
+                        out.append(dict(kind="import", line=ln, col=c0, end_col=c1, name=name,
+                                        msg=f"'{a.name}' is imported but never used"))
+            visit(ch, in_try or isinstance(ch, ast.Try))
+    visit(tree, False)
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        loads, skip, assigned = set(), set(), {}
+        dynamic = False
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Name):
+                if isinstance(n.ctx, (ast.Load, ast.Del)):
+                    loads.add(n.id)
+                    if n.id in ("locals", "eval", "exec", "vars"):
+                        dynamic = True
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                skip.update(n.names)
+        for n in ast.walk(fn):
+            targets = []
+            if isinstance(n, ast.Assign):
+                targets = [t for t in n.targets if isinstance(t, ast.Name)]
+            elif isinstance(n, ast.AnnAssign) and n.value is not None and isinstance(n.target, ast.Name):
+                targets = [n.target]
+            elif isinstance(n, (ast.With, ast.AsyncWith)):
+                targets = [i.optional_vars for i in n.items if isinstance(i.optional_vars, ast.Name)]
+            for t in targets:
+                assigned.setdefault(t.id, t)
+        if dynamic:
+            continue
+        for name, t in assigned.items():
+            if name not in loads and name not in skip and not name.startswith("_"):
+                out.append(dict(kind="var", line=t.lineno, col=t.col_offset, end_col=t.col_offset + len(name),
+                                name=name, msg=f"'{name}' is assigned but never used"))
+    del lines
+    return sorted(out, key=lambda d: (d["line"], d["col"]))
+
+
+def remove_unused_imports(src):
+    bad = {(d["line"], d["name"]) for d in lint_source(src) if d["kind"] == "import"}
+    if not bad:
+        return src
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        return src
+    lines = src.split("\n")
+    edits = []
+    for n in ast.walk(tree):
+        if not isinstance(n, (ast.Import, ast.ImportFrom)):
+            continue
+        dead = []
+        for a in n.names:
+            name = a.asname or a.name.split(".")[0]
+            if any(ln for (ln, nm) in bad if nm == name and n.lineno <= ln <= n.end_lineno):
+                dead.append(a)
+        if not dead:
+            continue
+        first, last = n.lineno - 1, n.end_lineno - 1
+        if lines[first][:n.col_offset].strip() or lines[last][n.end_col_offset:].strip().lstrip(";").strip():
+            continue
+        indent = lines[first][:n.col_offset]
+        keep = [a for a in n.names if a not in dead]
+        if not keep:
+            edits.append((first, last, None))
+            continue
+        parts = [a.name + (f" as {a.asname}" if a.asname else "") for a in keep]
+        if isinstance(n, ast.Import):
+            text = indent + "import " + ", ".join(parts)
+        else:
+            text = indent + "from " + "." * n.level + (n.module or "") + " import " + ", ".join(parts)
+        edits.append((first, last, text))
+    for first, last, text in sorted(edits, reverse=True):
+        lines[first:last + 1] = [] if text is None else [text]
+    new = "\n".join(lines)
+    try:
+        ast.parse(new)
+    except SyntaxError:
+        return src
+    return new
+
+
+def format_source(src):
+    import io
+    import tokenize
+    text = src.replace("\r\n", "\n")
+    try:
+        before = ast.dump(ast.parse(text))
+    except (SyntaxError, ValueError, RecursionError):
+        return src, "syntax"
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return src, "syntax"
+    starts = line_starts(text)
+
+    def off(pos):
+        return starts[pos[0] - 1] + pos[1]
+    edits = []
+    depth = 0
+    skip_types = (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
+    logical = []
+    for i, tok in enumerate(toks):
+        if tok.type == tokenize.NEWLINE or i == len(toks) - 1:
+            logical = []
+        else:
+            logical.append(tok.string)
+        prev = toks[i - 1] if i else None
+        nxt = toks[i + 1] if i + 1 < len(toks) else None
+        if tok.type == tokenize.OP:
+            if tok.string in "([{":
+                depth += 1
+            elif tok.string in ")]}":
+                depth = max(0, depth - 1)
+        if tok.type == tokenize.COMMENT:
+            if prev is not None and prev.type not in skip_types and prev.end[0] == tok.start[0]:
+                edits.append((off(prev.end), off(tok.start), "  "))
+            body = tok.string
+            if len(body) > 1 and body[1] not in " !:#\t" and not body.startswith("#!"):
+                edits.append((off(tok.start) + 1, off(tok.start) + 1, " "))
+            continue
+        if tok.type != tokenize.OP:
+            continue
+        s = tok.string
+        same_prev = prev is not None and prev.type not in skip_types and prev.end[0] == tok.start[0]
+        same_next = nxt is not None and nxt.type not in skip_types and nxt.type != tokenize.COMMENT \
+            and nxt.start[0] == tok.end[0]
+        if s == ",":
+            if same_prev:
+                edits.append((off(prev.end), off(tok.start), ""))
+            if same_next and nxt.string not in ")]}":
+                edits.append((off(tok.end), off(nxt.start), " "))
+            continue
+        spaced = s in ("==", "!=", "<=", ">=", "<", ">", "->", ":=", "+=", "-=", "*=", "/=", "//=", "%=", "**=",
+                       "@=", "&=", "|=", "^=", ">>=", "<<=")
+        if s == "=" and depth == 0 and "lambda" not in logical:
+            spaced = True
+        if spaced:
+            if same_prev:
+                edits.append((off(prev.end), off(tok.start), " "))
+            if same_next:
+                edits.append((off(tok.end), off(nxt.start), " "))
+    out = text
+    seen = set()
+    for a, b, rep in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+        if (a, b) in seen or out[a:b] == rep:
+            continue
+        seen.add((a, b))
+        out = out[:a] + rep + out[b:]
+    prot = set()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(out).readline):
+            if tok.type == tokenize.STRING and tok.end[0] > tok.start[0]:
+                prot.update(range(tok.start[0], tok.end[0] + 1))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return src, "unsafe"
+    res = []
+    for i, line in enumerate(out.split("\n")):
+        p = (i + 1) in prot
+        if not p:
+            line = line.rstrip()
+            m = re.match(r"\t+(?! )", line)
+            if m:
+                line = "    " * len(m.group(0)) + line[len(m.group(0)):]
+            if line == "" and len(res) >= 2 and res[-1] == ("", False) and res[-2] == ("", False):
+                continue
+        res.append((line, p))
+    final = []
+    for line, p in res:
+        s = line.lstrip()
+        if not p and final and re.match(r"(async\s+def\s|def\s|class\s|@)", s):
+            ind = len(line) - len(s)
+            j = len(final)
+            while j > 0 and not final[j - 1][1] and final[j - 1][0].lstrip().startswith("#") \
+                    and len(final[j - 1][0]) - len(final[j - 1][0].lstrip()) == ind:
+                j -= 1
+            blanks = 0
+            while j - blanks > 0 and final[j - blanks - 1] == ("", False):
+                blanks += 1
+            k = j - blanks
+            if k > 0:
+                prev = final[k - 1][0]
+                if prev.lstrip().startswith("@") or (ind > 0 and prev.rstrip().endswith(":")):
+                    want = 0
+                else:
+                    want = 2 if ind == 0 else 1
+                if blanks < want:
+                    final[j:j] = [("", False)] * (want - blanks)
+                elif blanks > want and want == 0:
+                    del final[k:j]
+        final.append((line, p))
+    out = "\n".join(t for t, _p in final).rstrip("\n")
+    out = out + "\n" if out.strip() else ""
+    try:
+        after = ast.dump(ast.parse(out))
+    except (SyntaxError, ValueError, RecursionError):
+        return src, "unsafe"
+    if after != before:
+        return src, "unsafe"
+    return out, "ok"
+
+
+SNIPPETS = {
+    "ifmain": ('if __name__ == "__main__":\n    ${1:main()}', "run code only when the file is started directly"),
+    "forr": ("for ${1:i} in range(${2:10}):\n    ${3:pass}", "loop over numbers"),
+    "fore": ("for ${1:item} in ${2:items}:\n    ${3:pass}", "loop over a list"),
+    "foren": ("for ${1:i}, ${2:item} in enumerate(${3:items}):\n    ${4:pass}", "loop with a counter"),
+    "whilet": ("while ${1:True}:\n    ${2:pass}", "while loop"),
+    "deff": ("def ${1:name}(${2:args}):\n    ${3:pass}", "function"),
+    "clss": ("class ${1:Name}:\n    def __init__(self${2}):\n        ${3:pass}", "class with a constructor"),
+    "tryex": ("try:\n    ${1:pass}\nexcept ${2:Exception} as ${3:e}:\n    ${4:raise}", "try / except"),
+    "withopen": ('with open(${1:"file.txt"}) as ${2:f}:\n    ${3:data = f.read()}', "read a file safely"),
+    "ifelse": ("if ${1:condition}:\n    ${2:pass}\nelse:\n    ${3:pass}", "if / else"),
+    "lcomp": ("[${1:x} for ${2:x} in ${3:items}]", "list comprehension"),
+    "inpint": ('${1:n} = int(input(${2:"Enter a number: "}))', "ask for a whole number"),
+    "argp": ("import argparse\n\nparser = argparse.ArgumentParser(description=${1:\"What it does\"})\n"
+             "parser.add_argument(${2:\"name\"})\nargs = parser.parse_args()", "command-line arguments"),
+    "dataclass": ("from dataclasses import dataclass\n\n\n@dataclass\nclass ${1:Name}:\n    ${2:field}: ${3:int}",
+                  "a simple data class"),
+    "unit": ("import unittest\n\n\nclass ${1:Test}(unittest.TestCase):\n    def test_${2:name}(self):\n"
+             "        self.assertEqual(${3:1 + 1}, 2)\n\n\nif __name__ == \"__main__\":\n    unittest.main()",
+             "a unit test"),
+}
+
+
+def parse_snippet(body, indent=""):
+    out, stops, last = [], {}, 0
+    for m in re.finditer(r"\$\{(\d+):([^}]*)\}|\$\{(\d+)\}|\$(\d+)", body):
+        out.append(body[last:m.start()])
+        n = int(m.group(1) or m.group(3) or m.group(4))
+        default = m.group(2) or ""
+        pre = "".join(out)
+        start = len(pre) + pre.count("\n") * len(indent)
+        stops.setdefault(n, (start, start + len(default)))
+        out.append(default)
+        last = m.end()
+    out.append(body[last:])
+    text = "".join(out).replace("\n", "\n" + indent)
+    order = sorted(k for k in stops if k != 0) + ([0] if 0 in stops else [])
+    res = [stops[k] for k in order]
+    if 0 not in stops:
+        res.append((len(text), len(text)))
+    return text, res
+
+
+def load_snippets():
+    snips = {k: v[0] for k, v in SNIPPETS.items()}
+    desc = {k: v[1] for k, v in SNIPPETS.items()}
+    try:
+        with open(os.path.join(os.path.dirname(settings_path()), "snippets.json"), encoding="utf-8-sig") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            for k, v in data.items():
+                body = v.get("body") if isinstance(v, dict) else v
+                if isinstance(k, str) and re.fullmatch(r"\w+", k) and isinstance(body, str):
+                    snips[k] = body
+                    desc[k] = v.get("desc", "your snippet") if isinstance(v, dict) else "your snippet"
+    except (OSError, ValueError):
+        pass
+    return snips, desc
+
+
+_OPS = {ast.Add: "plus", ast.Sub: "minus", ast.Mult: "times", ast.Div: "divided by", ast.FloorDiv: "divided by (whole part)",
+        ast.Mod: "remainder of dividing by", ast.Pow: "to the power of"}
+_CMP = {ast.Eq: "equals", ast.NotEq: "is not equal to", ast.Lt: "is less than", ast.Gt: "is greater than",
+        ast.LtE: "is at most", ast.GtE: "is at least", ast.In: "is in", ast.NotIn: "is not in",
+        ast.Is: "is", ast.IsNot: "is not"}
+_AUG = {ast.Add: "Adds {v} to", ast.Sub: "Subtracts {v} from", ast.Mult: "Multiplies", ast.Div: "Divides",
+        ast.FloorDiv: "Divides (keeping the whole part)", ast.Mod: "Takes the remainder of", ast.Pow: "Raises"}
+
+
+def explain_source(src, la=None, lb=None, limit=400):
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+
+    def seg(n):
+        s = ast.get_source_segment(src, n) or "?"
+        s = " ".join(s.split())
+        return s if len(s) <= 70 else s[:67] + "..."
+
+    def q(n):
+        return "`" + seg(n) + "`"
+
+    def value(v):
+        if isinstance(v, ast.Constant):
+            if isinstance(v.value, str):
+                return f"the text {seg(v)}"
+            if isinstance(v.value, bool) or v.value is None:
+                return f"`{v.value}`"
+            return f"the number {v.value}"
+        if isinstance(v, ast.Name):
+            return f"the value of `{v.id}`"
+        if isinstance(v, ast.Call):
+            f = seg(v.func)
+            if f == "input":
+                return "what the user types in"
+            if f in ("int", "float") and v.args:
+                inner = value(v.args[0]) if isinstance(v.args[0], ast.Call) else q(v.args[0])
+                return f"{inner}, turned into a {'whole number' if f == 'int' else 'decimal number'}"
+            if f == "len":
+                return f"the length of {seg(v.args[0])}" if v.args else "a length"
+            return f"the result of calling `{f}`" + (f" with {', '.join(q(a) for a in v.args[:3])}" if v.args else "")
+        if isinstance(v, ast.BinOp):
+            return f"the result of {q(v)}"
+        if isinstance(v, (ast.List, ast.Tuple, ast.Set)):
+            kind = {"List": "list", "Tuple": "tuple", "Set": "set"}[type(v).__name__]
+            return f"a {kind} with {len(v.elts)} item{'s' if len(v.elts) != 1 else ''}" if v.elts else f"an empty {kind}"
+        if isinstance(v, ast.Dict):
+            return f"a dictionary with {len(v.keys)} entr{'ies' if len(v.keys) != 1 else 'y'}" if v.keys else "an empty dictionary"
+        if isinstance(v, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            return f"a collection built by looping: {q(v)}"
+        if isinstance(v, ast.JoinedStr):
+            return "a text built from pieces and values"
+        if isinstance(v, ast.Compare):
+            return f"True or False, depending on whether {cond(v)}"
+        if isinstance(v, ast.Subscript):
+            return f"the item {q(v)}"
+        if isinstance(v, ast.Attribute):
+            return f"the value of {q(v)}"
+        if isinstance(v, ast.Lambda):
+            return "a small unnamed function"
+        if isinstance(v, ast.IfExp):
+            return f"one of two values, chosen by whether {cond(v.test)}"
+        return q(v)
+
+    def cond(e):
+        if isinstance(e, ast.Compare):
+            parts, left = [], e.left
+            for op, right in zip(e.ops, e.comparators):
+                parts.append(f"{q(left)} {_CMP.get(type(op), '?')} {q(right)}")
+                left = right
+            return " and ".join(parts)
+        if isinstance(e, ast.BoolOp):
+            word = " and " if isinstance(e.op, ast.And) else " or "
+            return word.join(cond(v) for v in e.values)
+        if isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.Not):
+            return f"it is not true that {cond(e.operand)}"
+        return f"{q(e)} is true"
+
+    rows = []
+
+    def add(node, depth, text, line=None):
+        ln = line or node.lineno
+        if la is not None and not (la <= ln <= lb):
+            return
+        rows.append((ln, depth, text))
+
+    def body(stmts, depth):
+        for s in stmts:
+            stmt(s, depth)
+
+    def stmt(s, d):
+        if len(rows) >= limit:
+            return
+        if isinstance(s, (ast.Import, ast.ImportFrom)):
+            if isinstance(s, ast.Import):
+                add(s, d, "Loads " + ", ".join(f"`{a.name}`" for a in s.names) + " so the program can use it.")
+            else:
+                add(s, d, f"Takes {', '.join('`' + a.name + '`' for a in s.names)} from `{'.' * s.level}{s.module or ''}`.")
+        elif isinstance(s, ast.Assign):
+            names = ", ".join(q(t) for t in s.targets)
+            add(s, d, f"Stores {value(s.value)} in {names}.")
+        elif isinstance(s, ast.AnnAssign):
+            add(s, d, f"Stores {value(s.value) if s.value else 'nothing yet'} in {q(s.target)} (a {seg(s.annotation)}).")
+        elif isinstance(s, ast.AugAssign):
+            verb = _AUG.get(type(s.op), "Changes").format(v=q(s.value))
+            tail = "" if "{v}" in _AUG.get(type(s.op), "") else f" by {q(s.value)}"
+            add(s, d, f"{verb} {q(s.target)}{tail}, and stores the result back.".replace("  ", " "))
+        elif isinstance(s, ast.Expr):
+            v = s.value
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                add(s, d, "A note that describes the code (it does nothing when run).")
+            elif isinstance(v, ast.Call) and seg(v.func) == "print":
+                add(s, d, f"Shows {', '.join(q(a) for a in v.args) or 'an empty line'} on the screen.")
+            else:
+                add(s, d, f"Runs {q(v)}.")
+        elif isinstance(s, ast.If):
+            add(s, d, f"Checks whether {cond(s.test)}. If so, runs the indented lines below.")
+            body(s.body, d + 1)
+            if s.orelse:
+                if len(s.orelse) == 1 and isinstance(s.orelse[0], ast.If) and s.orelse[0].col_offset == s.col_offset + 0 \
+                        and s.orelse[0].lineno != s.orelse[0].body[0].lineno:
+                    el = s.orelse[0]
+                    add(el, d, f"Otherwise, checks whether {cond(el.test)}. If so, runs the lines below it.")
+                    body(el.body, d + 1)
+                    rest = el.orelse
+                    while rest:
+                        if len(rest) == 1 and isinstance(rest[0], ast.If) and rest[0].lineno != rest[0].body[0].lineno:
+                            el = rest[0]
+                            add(el, d, f"Otherwise, checks whether {cond(el.test)}. If so, runs the lines below it.")
+                            body(el.body, d + 1)
+                            rest = el.orelse
+                        else:
+                            add(rest[0], d, "Otherwise (when none of the checks above were true), runs the lines below.",
+                                max(rest[0].lineno - 1, 1))
+                            body(rest, d + 1)
+                            break
+                else:
+                    add(s.orelse[0], d, "Otherwise (when that was not true), runs the lines below.",
+                        max(s.orelse[0].lineno - 1, 1))
+                    body(s.orelse, d + 1)
+        elif isinstance(s, (ast.For, ast.AsyncFor)):
+            it = s.iter
+            if isinstance(it, ast.Call) and seg(it.func) == "range" and it.args:
+                a = [seg(x) for x in it.args]
+                span = f"from 0 up to (not including) {a[0]}" if len(a) == 1 else f"from {a[0]} up to (not including) {a[1]}"
+                add(s, d, f"Repeats the indented lines for each number {span}, calling the number {q(s.target)}.")
+            else:
+                add(s, d, f"Repeats the indented lines once for each item in {q(it)}, calling the item {q(s.target)}.")
+            body(s.body, d + 1)
+            if s.orelse:
+                add(s.orelse[0], d, "When the loop ends normally, runs the lines below.", max(s.orelse[0].lineno - 1, 1))
+                body(s.orelse, d + 1)
+        elif isinstance(s, ast.While):
+            add(s, d, f"Keeps repeating the indented lines for as long as {cond(s.test)}.")
+            body(s.body, d + 1)
+        elif isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = [a.arg for a in s.args.args + s.args.kwonlyargs]
+            if s.args.vararg:
+                args.append("*" + s.args.vararg.arg)
+            if s.args.kwarg:
+                args.append("**" + s.args.kwarg.arg)
+            take = f"takes {', '.join('`' + a + '`' for a in args)}" if args else "takes nothing"
+            add(s, d, f"Defines a function called `{s.name}` that {take}. Nothing runs yet; the lines inside run "
+                      f"each time the function is called.")
+            body(s.body, d + 1)
+        elif isinstance(s, ast.ClassDef):
+            bases = f" (based on {', '.join(q(b) for b in s.bases)})" if s.bases else ""
+            add(s, d, f"Defines a class called `{s.name}`{bases}, a blueprint for making objects.")
+            body(s.body, d + 1)
+        elif isinstance(s, ast.Return):
+            add(s, d, f"Sends {value(s.value)} back to whoever called the function, and stops the function."
+                if s.value else "Stops the function and gives back nothing.")
+        elif isinstance(s, ast.Pass):
+            add(s, d, "Does nothing here (a placeholder).")
+        elif isinstance(s, ast.Break):
+            add(s, d, "Leaves the loop right now.")
+        elif isinstance(s, ast.Continue):
+            add(s, d, "Skips the rest of this round and starts the next one.")
+        elif isinstance(s, ast.Try):
+            add(s, d, "Tries to run the indented lines. If an error happens, the matching `except` block runs instead.")
+            body(s.body, d + 1)
+            for h in s.handlers:
+                kind = f"a `{seg(h.type)}` error" if h.type else "any error"
+                add(h, d, f"If {kind} happens above, runs the lines below" + (f" (the error is called `{h.name}`)." if h.name else "."))
+                body(h.body, d + 1)
+            if s.orelse:
+                add(s.orelse[0], d, "If there was no error, runs the lines below.", max(s.orelse[0].lineno - 1, 1))
+                body(s.orelse, d + 1)
+            if s.finalbody:
+                add(s.finalbody[0], d, "Always runs the lines below, error or not.", max(s.finalbody[0].lineno - 1, 1))
+                body(s.finalbody, d + 1)
+        elif isinstance(s, (ast.With, ast.AsyncWith)):
+            items = ", ".join(q(i.context_expr) + (f" as `{seg(i.optional_vars)}`" if i.optional_vars else "") for i in s.items)
+            add(s, d, f"Opens {items} for the indented lines and cleans up afterwards.")
+            body(s.body, d + 1)
+        elif isinstance(s, ast.Raise):
+            add(s, d, f"Stops with an error: {q(s.exc)}." if s.exc else "Raises the error again.")
+        elif isinstance(s, ast.Assert):
+            add(s, d, f"Checks that {cond(s.test)}; stops with an error if it is not.")
+        elif isinstance(s, ast.Delete):
+            add(s, d, "Removes " + ", ".join(q(t) for t in s.targets) + ".")
+        elif isinstance(s, (ast.Global, ast.Nonlocal)):
+            add(s, d, f"Says the name{'s' if len(s.names) > 1 else ''} {', '.join('`' + n + '`' for n in s.names)} "
+                      f"belong{'' if len(s.names) > 1 else 's'} to the outer scope.")
+        else:
+            add(s, d, f"Runs {q(s)}.")
+    body(tree.body, 0)
+    return sorted(rows, key=lambda r: (r[0], r[1]))[:limit]
+
+
+def parse_pip_list(text):
+    try:
+        data = json.loads(text)
+        return sorted(((d["name"], d["version"]) for d in data), key=lambda x: x[0].lower())
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def venv_python(root):
+    for d in (".venv", "venv"):
+        for rel in (("Scripts", "python.exe"), ("bin", "python")):
+            p = os.path.join(root, d, *rel)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+def read_project(root):
+    try:
+        with open(os.path.join(root, ".pyide.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_project(root, cfg):
+    try:
+        with open(os.path.join(root, ".pyide.json"), "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+        return True
+    except OSError:
+        return False
+
+
+DEBUG_SRC = r'''
+import bdb, sys, os, json, socket, reprlib, traceback, types
+
+PORT = int(sys.argv[1])
+SCRIPT = os.path.abspath(sys.argv[2])
+ROOT = os.path.dirname(SCRIPT) + os.sep
+ME = os.path.abspath(__file__)
+sys.argv = [sys.argv[2]] + sys.argv[3:]
+sock = socket.create_connection(("127.0.0.1", PORT))
+rf = sock.makefile("r", encoding="utf-8", newline="\n")
+wf = sock.makefile("w", encoding="utf-8", newline="\n")
+R = reprlib.Repr()
+R.maxstring = 80
+R.maxother = 80
+R.maxlist = 8
+R.maxdict = 6
+R.maxtuple = 8
+R.maxset = 8
+R.maxlevel = 2
+
+
+def send(o):
+    wf.write(json.dumps(o) + "\n")
+    wf.flush()
+
+
+def short(v):
+    try:
+        s = R.repr(v)
+    except Exception:
+        s = "<cannot show>"
+    return s if len(s) <= 160 else s[:157] + "..."
+
+
+def names_of(d):
+    out = []
+    for k, v in list(d.items()):
+        if k.startswith("__") or isinstance(v, (types.ModuleType, types.FunctionType, type, types.BuiltinFunctionType)):
+            continue
+        out.append([k, type(v).__name__, short(v)])
+        if len(out) >= 60:
+            break
+    return out
+
+
+class Dbg(bdb.Bdb):
+    def __init__(self):
+        super().__init__()
+        self.watches = []
+        self.frames = []
+        self.cur = None
+        self.sel = 0
+        self.first = True
+        self.run_free = True
+
+    def mine(self, f):
+        fn = os.path.abspath(f.f_code.co_filename)
+        if fn == ME or "site-packages" in fn or os.sep + ".venv" + os.sep in fn or os.sep + "venv" + os.sep in fn:
+            return False
+        return fn == SCRIPT or fn.startswith(ROOT)
+
+    def stop_here(self, frame):
+        return self.mine(frame) and super().stop_here(frame)
+
+    def apply_breaks(self, breaks):
+        self.clear_all_breaks()
+        for path, lines in (breaks or {}).items():
+            for n in lines:
+                try:
+                    self.set_break(os.path.abspath(path), int(n))
+                except Exception:
+                    pass
+
+    def state(self):
+        f = self.frames[self.sel]
+        stack = [[os.path.abspath(x.f_code.co_filename), x.f_lineno, x.f_code.co_name] for x in self.frames]
+        loc = names_of(f.f_locals) if f.f_locals is not f.f_globals else []
+        glo = names_of(f.f_globals)
+        watch = []
+        for w in self.watches:
+            try:
+                watch.append([w, short(eval(w, f.f_globals, f.f_locals))])
+            except Exception as e:
+                watch.append([w, "<%s: %s>" % (type(e).__name__, e)])
+        return {"t": "pause", "stack": stack, "frame": self.sel, "locals": loc, "globals": glo, "watch": watch}
+
+    def user_line(self, frame):
+        if self.first:
+            self.first = False
+            if self.run_free and not self.break_here(frame):
+                self.set_continue()
+                return
+        chain, f = [], frame
+        while f is not None:
+            if self.mine(f):
+                chain.append(f)
+            f = f.f_back
+        self.frames, self.cur, self.sel = chain, frame, 0
+        send(self.state())
+        while True:
+            line = rf.readline()
+            if not line:
+                os._exit(0)
+            m = json.loads(line)
+            if "watches" in m:
+                self.watches = m["watches"]
+            if "breaks" in m:
+                self.apply_breaks(m["breaks"])
+            c = m.get("cmd")
+            if c == "frame":
+                self.sel = max(0, min(int(m.get("i", 0)), len(self.frames) - 1))
+                send(self.state())
+            elif c == "watch":
+                send(self.state())
+            elif c == "continue":
+                self.set_continue()
+                return
+            elif c == "over":
+                self.set_next(self.cur)
+                return
+            elif c == "into":
+                self.set_step()
+                return
+            elif c == "out":
+                self.set_return(self.cur)
+                return
+            elif c == "stop":
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os._exit(1)
+
+
+def main():
+    first = json.loads(rf.readline())
+    d = Dbg()
+    d.watches = first.get("watches", [])
+    d.apply_breaks(first.get("breaks"))
+    d.run_free = not first.get("stop_first")
+    g = {"__name__": "__main__", "__file__": SCRIPT, "__builtins__": __builtins__, "__doc__": None,
+         "__package__": None, "__spec__": None}
+    sys.path.insert(0, os.path.dirname(SCRIPT))
+    status = 0
+    try:
+        with open(SCRIPT, encoding="utf-8") as fh:
+            code = compile(fh.read(), SCRIPT, "exec")
+        d.run(code, g)
+    except SystemExit as e:
+        status = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except bdb.BdbQuit:
+        status = 1
+    except BaseException as e:
+        tb = e.__traceback__
+        while tb is not None and tb.tb_frame.f_code.co_filename != SCRIPT:
+            tb = tb.tb_next
+        traceback.print_exception(type(e), e, tb)
+        status = 1
+    sys.settrace(None)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        send({"t": "end"})
+    except Exception:
+        pass
+    os._exit(status)
+
+
+main()
+'''
+
+REPL_SRC = r'''
+import code, sys, os
+sys.path.insert(0, os.getcwd())
+
+
+class Console(code.InteractiveConsole):
+    def write(self, data):
+        sys.stderr.write(data)
+        sys.stderr.flush()
+
+
+c = Console({"__name__": "__console__", "__doc__": None})
+sys.stdout.write("Python %s. Type code and press Enter.\n" % sys.version.split()[0])
+more = False
+while True:
+    sys.stdout.write("... " if more else ">>> ")
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    if not line:
+        break
+    try:
+        more = c.push(line.rstrip("\r\n"))
+    except SystemExit:
+        break
+'''
+
+
+def outline_source(src):
+    out = []
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        for n, line in enumerate(src.splitlines(), 1):
+            m = re.match(r"^(\s*)(class|def|async\s+def)\s+(\w+)", line)
+            if m:
+                depth = len(m.group(1).replace("\t", "    ")) // 4
+                out.append((min(depth, 3), "class" if m.group(2) == "class" else "def", m.group(3), n))
+        return out
+
+    def walk(body, depth, in_class):
+        for n in body:
+            if isinstance(n, ast.ClassDef):
+                out.append((depth, "class", n.name, n.lineno))
+                if depth < 3:
+                    walk(n.body, depth + 1, True)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append((depth, "method" if in_class else "def", n.name, n.lineno))
+                if depth < 3:
+                    walk(n.body, depth + 1, False)
+            elif depth == 0 and isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name) and t.id.isupper() and len(t.id) > 1:
+                        out.append((0, "const", t.id, n.lineno))
+            elif isinstance(n, (ast.If, ast.Try, ast.With, ast.For, ast.While)) and depth == 0:
+                for field in ("body", "orelse", "finalbody"):
+                    walk(getattr(n, field, []) or [], depth, in_class)
+                for h in getattr(n, "handlers", []) or []:
+                    walk(h.body, depth, in_class)
+    walk(tree.body, 0, False)
+    out.sort(key=lambda r: r[3])
+    return out
+
+
+_TODO = re.compile(r"#\s*(TODO|FIXME|HACK|XXX|BUG|NOTE)\b[:\s\-]*(.*)", re.I)
+
+
+def todo_scan(src):
+    found = []
+    try:
+        for tok in tokenize_mod.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize_mod.COMMENT:
+                m = _TODO.match(tok.string)
+                if m:
+                    found.append((tok.start[0], m.group(1).upper(), m.group(2).strip()))
+    except (tokenize_mod.TokenError, IndentationError, SyntaxError):
+        found = []
+        for n, line in enumerate(src.splitlines(), 1):
+            i = line.find("#")
+            if i >= 0:
+                m = _TODO.match(line[i:])
+                if m:
+                    found.append((n, m.group(1).upper(), m.group(2).strip()))
+    return found
+
+
+def todo_project(root, limit=300):
+    res = []
+    for rel in project_files(root, 3000):
+        if not rel.lower().endswith((".py", ".pyw")):
+            continue
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                s = f.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "#" not in s:
+            continue
+        for ln, tag, text in todo_scan(s):
+            res.append((rel, ln, tag, text))
+            if len(res) >= limit:
+                return res
+    return res
+
+
+def build_test_cmd(py, use_pytest, target=None):
+    if use_pytest:
+        cmd = [py, "-m", "pytest", "-v", "--tb=short", "-p", "no:cacheprovider"]
+        return cmd + ([target] if target else [])
+    if target:
+        return [py, "-m", "unittest", "-v", target]
+    return [py, "-m", "unittest", "discover", "-v"]
+
+
+def wants_pytest(root):
+    for n in ("pytest.ini", "conftest.py", "tox.ini", "tests/conftest.py"):
+        if os.path.isfile(os.path.join(root, n)):
+            return True
+    try:
+        with open(os.path.join(root, "pyproject.toml"), encoding="utf-8") as f:
+            return "pytest" in f.read()
+    except OSError:
+        return False
+
+
+def parse_test_output(text):
+    res = []
+    for line in text.splitlines():
+        m = re.match(r"^(\w+ \([\w.]+\)).* \.\.\. (ok|FAIL|ERROR|skipped.*|expected failure|unexpected success)\s*$", line)
+        if m:
+            st = m.group(2)
+            res.append((m.group(1), "pass" if st in ("ok", "expected failure") else
+                        "fail" if st in ("FAIL", "unexpected success") else
+                        "error" if st == "ERROR" else "skip"))
+            continue
+        m = re.match(r"^(\S+::\S+)\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", line)
+        if m:
+            st = m.group(2)
+            res.append((m.group(1), {"PASSED": "pass", "XFAIL": "pass", "FAILED": "fail", "XPASS": "fail",
+                                     "ERROR": "error", "SKIPPED": "skip"}[st]))
+    return res
+
+
+def test_counts(results):
+    c = {"pass": 0, "fail": 0, "error": 0, "skip": 0}
+    for _n, s in results:
+        c[s] += 1
+    return c
+
+
+_NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def git_available():
+    return shutil.which("git") is not None
+
+
+def git_find(path):
+    p = os.path.abspath(path)
+    if os.path.isfile(p):
+        p = os.path.dirname(p)
+    for _ in range(40):
+        if os.path.exists(os.path.join(p, ".git")):
+            return p
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    return None
+
+
+def run_git(repo, args, timeout=30):
+    try:
+        r = subprocess.run(["git"] + list(args), cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=timeout, creationflags=_NOWIN, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C"))
+    except FileNotFoundError:
+        return 127, "Git is not installed (or not on PATH). Install it from git-scm.com."
+    except subprocess.TimeoutExpired:
+        return 124, "Git took too long and was stopped."
+    except OSError as ex:
+        return 126, str(ex)
+    return r.returncode, r.stdout.decode("utf-8", "replace")
+
+
+def parse_git_status(text):
+    branch, rows = "", []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            branch = line[3:]
+        elif len(line) > 3:
+            x, y, path = line[0], line[1], line[3:]
+            if " -> " in path:
+                path = path.split(" -> ", 1)[1]
+            rows.append((x, y, path.strip('"')))
+    return branch, rows
+
+
+def git_word(x, y):
+    if x == "?" and y == "?":
+        return "new"
+    if "U" in (x, y) or (x, y) in (("A", "A"), ("D", "D")):
+        return "conflict"
+    c = x if x not in " ?" else y
+    return {"M": "changed", "A": "added", "D": "deleted", "R": "renamed", "C": "copied", "T": "changed"}.get(c, c)
+
+
+def diff_line_marks(old, new, limit=4000):
+    a, b = old.splitlines(), new.splitlines()
+    if len(a) > limit or len(b) > limit:
+        return set(), set(), set()
+    added, changed, deleted = set(), set(), set()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "insert":
+            added.update(range(j1 + 1, j2 + 1))
+        elif tag == "replace":
+            changed.update(range(j1 + 1, j2 + 1))
+        elif tag == "delete":
+            deleted.add(min(j1 + 1, max(len(b), 1)))
+    return added, changed, deleted
+
+
 def settings_path():
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "PyIDE", "settings.json")
@@ -2092,6 +3168,18 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.5.0": (
+        "\u2022  Outline and TODO list panel (Ctrl+Shift+L), tests runner (F7), Git panel (Ctrl+Shift+G)\n"
+        "\u2022  Split view (Ctrl+\\) and a minimap. Green and orange bars in the gutter show lines changed since the last commit\n"
+        "\u2022  Run history (Run menu)\n"
+        "\u2022  Projects: open a folder (Ctrl+Shift+O) and browse it in a sidebar (Ctrl+B). Quick open: Ctrl+P\n"
+        "\u2022  Search in all files (Ctrl+Shift+F) and rename a name everywhere (F2)\n"
+        "\u2022  A real debugger: click the gutter or press F9 for a breakpoint, F6 to debug. Over / Into / Out / Watch\n"
+        "\u2022  An interactive Python console (Ctrl+`) to try code line by line\n"
+        "\u2022  Virtual environments and a package manager (Project menu)\n"
+        "\u2022  Unused imports and variables are dimmed. Remove them, or format the file (Alt+Shift+F)\n"
+        "\u2022  Explain this code in plain words (F1) and snippets: type 'forr' then Tab\n"
+        "\u2022  Settings window (Ctrl+,)"),
     "1.4.0": (
         "\u2022  A Support button: report a problem or suggest a feature with the details filled in\n"
         "\u2022  Unsaved work is recovered if PyIDE or your computer crashes\n"
@@ -2144,7 +3232,15 @@ GUIDE = [
      "Stuck?   The Support button reports a problem for you.\n"
      "Suggestions pop up as you type: Up/Down to choose, Enter or Tab to accept.",
      None),
-    ("5.  Make it yours",
+    ("5.  Projects, debugging, console",
+     "Open a folder with Ctrl+Shift+O. Its files appear in a sidebar (Ctrl+B hides it). Ctrl+P jumps to any file, "
+     "Ctrl+Shift+F searches all of them, F2 renames a name everywhere.\n\n"
+     "Debugging: click beside a line number (or press F9) to put a red dot there, then press F6. The program "
+     "stops on that line. F10 steps over, F11 steps into, Shift+F11 steps out, F6 continues. Type a Watch to follow any value.\n\n"
+     "The Console tab (Ctrl+`) runs Python one line at a time. Snippets: type forr, deff, tryex... then press Tab.\n\n"
+     "More tabs beside Output: Outline (functions and TODOs), Tests (F7) and Git (commit your work).",
+     None),
+    ("6.  Make it yours",
      "PyIDE has 8 themes. Pick one in View \u25B8 Theme, or click the theme name in the bottom bar. "
      "The whole app changes at once.\n\n"
      "To make your own, choose View \u25B8 Theme \u25B8 Create your own theme. PyIDE saves a ready-made file and opens it. "
@@ -2237,6 +3333,62 @@ class IDE:
         self._find_open = False
         self._ac_on = False
         self._ac_pre = ""
+        self.project = None
+        self.expanded = set()
+        self.tree_rows = []
+        self.tree_lb = None
+        self.tree_menu = None
+        self.sidebar_on = False
+        self.side = None
+        self.side_title = None
+        self.pw = None
+        self.left_pane = None
+        self.dbg_on = False
+        self.dbg_paused = False
+        self.dbg_conn = None
+        self.dbg_data = None
+        self.dbg_sel = 0
+        self.dbg_line = None
+        self.dbg_lbl = None
+        self.dbg_btn_list = []
+        self.dbg_txt = None
+        self.dbg_entry = None
+        self.dbg_frame = None
+        self.dbg_btn = None
+        self.watches = []
+        self.pane = "out"
+        self.tab_out = self.tab_con = None
+        self.con = self.con_frame = self.con_entry = self.con_proc = None
+        self.crid = 0
+        self.con_hist = []
+        self.con_hi = 0
+        self._pkg_win = None
+        self._pkg_cbs = {}
+        self._pkg_n = 0
+        self._search_win = None
+        self._search_entry = None
+        self._settings_win = None
+        self._snip = None
+        self.st_lint = None
+        self.snips, self.snip_desc = load_snippets()
+        self.tools = {}
+        self.tabs = {}
+        self.history = []
+        self.git_base = {}
+        self.git_marks = None
+        self.git_repo = None
+        self.git_rows = []
+        self._git_repos = {}
+        self.tst_busy = False
+        self.tst_proc = None
+        self.tst_cwd = None
+        self.split_doc = None
+        self.split_old_ysc = ""
+        self.mm = None
+        self.mm_on = True
+        self._mm_job = None
+        self._mm_n = 1
+        self._mm_scale = 1.0
 
         mono = "TkFixedFont"
         fams = set(tkfont.families())
@@ -2244,6 +3396,8 @@ class IDE:
             if f in fams:
                 mono = f
                 break
+        if self.settings.get("font_family") in fams:
+            mono = self.settings["font_family"]
         self.font = tkfont.Font(family=mono, size=self.saved_size())
         self.ui_font = tkfont.Font(family="Segoe UI" if "Segoe UI" in fams else "TkDefaultFont", size=10)
 
@@ -2283,6 +3437,9 @@ class IDE:
             root.after(600, self.show_whats_new)
         root.after(900, self.offer_recovery)
         root.after(2500, self.check_update)
+        pj = self.settings.get("project")
+        if isinstance(pj, str) and os.path.isdir(pj):
+            self.open_folder(pj)
 
     def build_menu(self):
         m = tk.Menu(self.root)
@@ -2293,6 +3450,9 @@ class IDE:
         f.add_command(label="Save As…", accelerator="Ctrl+Shift+S", command=self.save_as)
         self.recent_menu = tk.Menu(f, tearoff=0)
         f.add_cascade(label="Open Recent", menu=self.recent_menu)
+        f.add_separator()
+        f.add_command(label="Open folder\u2026", accelerator="Ctrl+Shift+O", command=self.open_folder)
+        f.add_command(label="Settings\u2026", accelerator="Ctrl+,", command=self.open_settings)
         f.add_separator()
         f.add_command(label="Exit", command=self.quit)
         m.add_cascade(label="File", menu=f)
@@ -2307,6 +3467,12 @@ class IDE:
         ed.add_command(label="Duplicate line", accelerator="Ctrl+Shift+D", command=self.dup_lines)
         ed.add_command(label="Delete line", accelerator="Ctrl+Shift+K", command=self.del_lines)
         ed.add_separator()
+        ed.add_command(label="Rename symbol\u2026", accelerator="F2", command=self.rename_symbol)
+        ed.add_command(label="Format code", accelerator="Alt+Shift+F", command=self.format_code)
+        ed.add_command(label="Remove unused imports", command=self.remove_imports)
+        ed.add_command(label="Explain this code", accelerator="F1", command=self.explain_code)
+        ed.add_command(label="Insert snippet\u2026", command=self.insert_snippet_menu)
+        ed.add_separator()
         ed.add_command(label="Go to line\u2026", accelerator="Ctrl+G", command=self.ask_goto_line)
         ed.add_command(label="Go to symbol\u2026", accelerator="Ctrl+R", command=self.open_symbols)
         ed.add_command(label="Go to definition", accelerator="F12", command=self.goto_definition)
@@ -2320,12 +3486,32 @@ class IDE:
         vw.add_separator()
         self.wrap_var = tk.BooleanVar(value=bool(self.settings.get("wrap")))
         vw.add_checkbutton(label="Word wrap", variable=self.wrap_var, command=self.toggle_wrap)
+        vw.add_command(label="Toggle sidebar", accelerator="Ctrl+B", command=self.toggle_sidebar)
+        vw.add_command(label="Show console", accelerator="Ctrl+`", command=lambda: self.show_pane("con"))
+        vw.add_command(label="Show output", command=lambda: self.show_pane("out"))
+        vw.add_command(label="Show outline and TODOs", accelerator="Ctrl+Shift+L", command=lambda: self.show_pane("outline"))
+        vw.add_command(label="Show tests", command=lambda: self.show_pane("tests"))
+        vw.add_command(label="Show Git", accelerator="Ctrl+Shift+G", command=lambda: self.show_pane("git"))
+        vw.add_separator()
+        vw.add_command(label="Split view / close split", accelerator="Ctrl+\\", command=self.split_choose)
+        vw.add_command(label="Show or hide minimap", command=self.mm_toggle)
+        vw.add_separator()
         vw.add_command(label="Zoom in", accelerator="Ctrl++", command=lambda: self.zoom(1))
         vw.add_command(label="Zoom out", accelerator="Ctrl+-", command=lambda: self.zoom(-1))
         m.add_cascade(label="View", menu=vw)
         r = tk.Menu(m, tearoff=0)
         r.add_command(label="Run", accelerator="F5", command=self.run)
         r.add_command(label="Stop", accelerator="Shift+F5", command=self.stop)
+        r.add_command(label="Run tests", accelerator="F7", command=self.run_tests)
+        r.add_command(label="Run tests in this file", command=lambda: self.run_tests(True))
+        r.add_command(label="Run history\u2026", command=self.open_history)
+        r.add_separator()
+        r.add_command(label="Debug", accelerator="F6", command=self.start_debug)
+        r.add_command(label="Toggle breakpoint", accelerator="F9", command=self.toggle_breakpoint)
+        r.add_command(label="Step over", accelerator="F10", command=lambda: self.dbg_step("over"))
+        r.add_command(label="Step into", accelerator="F11", command=lambda: self.dbg_step("into"))
+        r.add_command(label="Step out", accelerator="Shift+F11", command=lambda: self.dbg_step("out"))
+        r.add_command(label="Clear all breakpoints", command=self.clear_breakpoints)
         r.add_separator()
         r.add_command(label="Step through (next step)", accelerator="F8", command=self.start_step)
         r.add_command(label="Previous step", accelerator="Shift+F8", command=lambda: self.step_by(-1))
@@ -2333,12 +3519,26 @@ class IDE:
         r.add_separator()
         r.add_command(label="Command-line arguments\u2026", command=self.set_args)
         m.add_cascade(label="Run", menu=r)
+        pj = tk.Menu(m, tearoff=0)
+        pj.add_command(label="Open folder\u2026", accelerator="Ctrl+Shift+O", command=self.open_folder)
+        pj.add_command(label="Close folder", command=self.close_project)
+        pj.add_separator()
+        pj.add_command(label="Quick open file\u2026", accelerator="Ctrl+P", command=self.quick_open)
+        pj.add_command(label="Search in files\u2026", accelerator="Ctrl+Shift+F", command=self.open_search)
+        pj.add_separator()
+        pj.add_command(label="Run main file", command=self.run_main)
+        pj.add_command(label="Set this file as the main file", command=self.set_main)
+        pj.add_separator()
+        pj.add_command(label="Create virtual environment", command=self.create_venv)
+        pj.add_command(label="Packages\u2026", command=self.open_packages)
+        m.add_cascade(label="Project", menu=pj)
         e = tk.Menu(m, tearoff=0)
         for name, code in EXAMPLES:
             e.add_command(label=name, command=lambda c=code: self.load_example(c))
         m.add_cascade(label="Examples", menu=e)
         h = tk.Menu(m, tearoff=0)
         h.add_command(label="Welcome guide", command=self.show_guide)
+        h.add_command(label="What's new", command=self.show_whats_new)
         h.add_command(label="Support\u2026", command=self.open_support)
         h.add_command(label="How to make your own theme", command=self.show_theme_guide)
         h.add_command(label="Check for updates\u2026", command=lambda: self.check_update(True))
@@ -2383,6 +3583,8 @@ class IDE:
         self.upd_btn = self.btn(top, "", self.do_update, bg="#b7791f", fg="#fff", bold=True, hover="#d69e2e")
         self.step_btn = self.btn(top, "Step through  (F8)", self.start_step)
         self.step_btn.pack(side="right", padx=(0, 8))
+        self.dbg_btn = self.btn(top, "Debug  (F6)", self.start_debug)
+        self.dbg_btn.pack(side="right", padx=(0, 8))
         self.support_btn = self.btn(top, "Support", self.open_support)
         self.support_btn.pack(side="right", padx=(0, 8))
         self.title_lbl = tk.Label(top, text="", bg=C["chrome"], fg=C["dim"], font=self.ui_font)
@@ -2395,6 +3597,9 @@ class IDE:
         self.st_problem.pack(side="left")
         self.st_ver = tk.Label(status, text="Python", bg=C["status"], fg=C["dim"], font=self.ui_font, padx=10)
         self.st_ver.pack(side="right")
+        self.st_lint = tk.Label(status, text="", bg=C["status"], fg=C["dim"], font=self.ui_font, padx=10, cursor="hand2")
+        self.st_lint.pack(side="left")
+        self.st_lint.bind("<Button-1>", lambda e: self.show_lint())
         self.st_pos = tk.Label(status, text="Ln 1, Col 1", bg=C["status"], fg=C["dim"], font=self.ui_font, padx=10)
         self.st_pos.pack(side="right")
         self.st_theme = tk.Label(status, text="\u25D0 " + self.theme_name, bg=C["status"], fg=C["dim"],
@@ -2406,9 +3611,12 @@ class IDE:
 
         pw = tk.PanedWindow(r, orient="horizontal", bg=C["line"], sashwidth=5, sashrelief="flat", bd=0, opaqueresize=True)
         pw.pack(fill="both", expand=True)
+        self.pw = pw
 
         left = tk.Frame(pw, bg=C["bg"])
+        self.left_pane = left
         pw.add(left, stretch="always", minsize=300, width=720)
+        self.build_sidebar()
         PB = C["pb_bg"]
         ui_bold = tkfont.Font(family=self.ui_font.actual("family"), size=10, weight="bold")
         self.problem = tk.Frame(left, bg=PB)
@@ -2441,11 +3649,14 @@ class IDE:
         self.body = body
         self.lnums = tk.Canvas(body, width=58, bg=C["bg"], highlightthickness=0, bd=0)
         self.lnums.pack(side="left", fill="y")
+        self.lnums.bind("<Button-1>", self.on_gutter_click)
         tk.Frame(body, width=1, bg=C["line"]).pack(side="left", fill="y")
         self.vs = ttk.Scrollbar(body, orient="vertical", style="Dark.Vertical.TScrollbar")
         self.hs = ttk.Scrollbar(left, orient="horizontal", style="Dark.Horizontal.TScrollbar")
         self.vs.pack(side="right", fill="y")
         self.hs.pack(side="bottom", fill="x", in_=left)
+        self.build_minimap()
+        self.build_split()
         self.doc.text = self.make_text()
         self.show_text(self.doc.text)
 
@@ -2457,7 +3668,14 @@ class IDE:
         head = tk.Frame(right, bg=C["chrome"])
         head.pack(fill="x")
         self._head = head
-        tk.Label(head, text="OUTPUT", bg=C["chrome"], fg=C["dim"], font=(self.ui_font.actual("family"), 9), padx=14, pady=8).pack(side="left")
+        tf = (self.ui_font.actual("family"), 9, "bold")
+        for key, text in (("out", "OUTPUT"), ("con", "CONSOLE"), ("outline", "OUTLINE"), ("tests", "TESTS"), ("git", "GIT")):
+            lab = tk.Label(head, text=text, bg=C["chrome"], fg=C["text"] if key == "out" else C["dim"], font=tf,
+                           padx=8, pady=8, cursor="hand2")
+            lab.pack(side="left")
+            lab.bind("<Button-1>", lambda e, k=key: self.show_pane(k))
+            self.tabs[key] = lab
+        self.tab_out, self.tab_con = self.tabs["out"], self.tabs["con"]
         clr = tk.Label(head, text="Clear", bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=12, cursor="hand2")
         clr.pack(side="right")
         clr.bind("<Button-1>", lambda e: self.clear_out())
@@ -2465,7 +3683,7 @@ class IDE:
         cpy.pack(side="right")
         cpy.bind("<Button-1>", lambda e: self.copy_out())
 
-        inp = tk.Frame(right, bg=C["chrome"], padx=10, pady=8)
+        self.inp = inp = tk.Frame(right, bg=C["chrome"], padx=10, pady=8)
         inp.pack(side="bottom", fill="x")
         tk.Label(inp, text="Input \u25B8", bg=C["chrome"], fg=C["cyan"], font=self.ui_font).pack(side="left", padx=(0, 8))
         self.entry = tk.Entry(inp, bg=C["bg"], fg=C["outfg"], insertbackground=C["caret_col"], relief="flat",
@@ -2474,7 +3692,7 @@ class IDE:
         self.entry.bind("<Return>", self.send_input)
         self.entry.bind("<Control-d>", self.close_stdin)
 
-        ovs = ttk.Scrollbar(right, orient="vertical", style="Dark.Vertical.TScrollbar")
+        self.ovs = ovs = ttk.Scrollbar(right, orient="vertical", style="Dark.Vertical.TScrollbar")
         ovs.pack(side="right", fill="y")
         self.out = tk.Text(right, wrap="char", state="disabled", font=self.font, bg=C["term"], fg=C["outfg"],
                            bd=0, highlightthickness=0, padx=12, pady=8, selectbackground=C["sel"],
@@ -2495,6 +3713,9 @@ class IDE:
         o.tag_bind("link", "<Enter>", lambda e: o.config(cursor="hand2"))
         o.tag_bind("link", "<Leave>", lambda e: o.config(cursor="arrow"))
         self.build_step_panel(right)
+        self.build_debug_panel(right)
+        self.build_console(right)
+        self.build_tool_panes(right)
         self.refresh_buttons()
 
     def build_step_panel(self, right):
@@ -2563,6 +3784,24 @@ class IDE:
         both("<Control-Return>", self.run)
         both("<Shift-F5>", self.stop)
         both("<F8>", self.start_step)
+        both("<F6>", self.start_debug)
+        both("<F7>", self.run_tests)
+        both("<Control-L>", lambda: self.show_pane("outline"))
+        both("<Control-G>", lambda: self.show_pane("git"))
+        both("<Control-backslash>", self.split_choose)
+        both("<F9>", self.toggle_breakpoint)
+        both("<F10>", lambda: self.dbg_step("over"))
+        both("<F11>", lambda: self.dbg_step("into"))
+        both("<Shift-F11>", lambda: self.dbg_step("out"))
+        both("<Control-p>", self.quick_open)
+        both("<Control-F>", self.open_search)
+        both("<Control-b>", self.toggle_sidebar)
+        both("<Control-O>", self.open_folder)
+        both("<Control-comma>", self.open_settings)
+        both("<F2>", self.rename_symbol)
+        both("<F1>", self.explain_code)
+        both("<Alt-F>", self.format_code)
+        both("<Control-grave>", lambda: self.show_pane("con"))
         both("<Control-g>", self.ask_goto_line)
         both("<Control-r>", self.open_symbols)
         both("<F12>", self.goto_definition)
@@ -2600,7 +3839,7 @@ class IDE:
         t.bind("<Up>", lambda e: self.ac_nav(-1))
         t.bind("<Down>", lambda e: self.ac_nav(1))
         t.bind("<Escape>", self.on_text_escape)
-        t.bind("<ButtonPress-1>", lambda e: self.ac_hide(), add="+")
+        t.bind("<ButtonPress-1>", lambda e: (self.ac_hide(), self.snip_end()), add="+")
         t.bind("<ButtonRelease-1>", lambda e: self.update_cursor())
         t.bind("<Configure>", lambda e: self.redraw_lnums())
         t.bind("<Control-slash>", self.toggle_comment)
@@ -2637,6 +3876,8 @@ class IDE:
             t.tag_configure("syn_" + k, foreground=col)
         t.tag_configure("syn_c", foreground=SYN["c"])
         t.tag_configure("errrange", background=C["errrange"], underline=True)
+        t.tag_configure("unused", foreground=C["disabled"])
+        t.tag_configure("bp")
         t.tag_raise("sel")
         if self._keys_ready:
             self.bind_text(t)
@@ -2676,6 +3917,7 @@ class IDE:
             return
         self.exit_step()
         self.ac_hide()
+        self.snip_end()
         if self._hl_job or self._chk_job:
             for job in (self._hl_job, self._chk_job):
                 if job:
@@ -2683,6 +3925,8 @@ class IDE:
             self._hl_job = self._chk_job = None
             self.highlight()
             self.live_check()
+        if self.split_doc is d:
+            self.split_close()
         old = self.doc.text
         self.doc = d
         if old is not d.text:
@@ -2690,6 +3934,11 @@ class IDE:
         self.show_text(d.text)
         d.text.focus_set()
         self.mark_error()
+        self.mark_unused()
+        self.update_lint_label()
+        self.git_marks_update()
+        self.outline_refresh()
+        self.mm_schedule()
         self.update_cursor()
         self.update_title()
         if self._find_open:
@@ -2729,6 +3978,7 @@ class IDE:
         return True
 
     def refresh_tabs(self):
+        self.split_check()
         sig = tuple((id(d), self.doc_name(d), d.dirty, d is self.doc) for d in self.docs)
         if sig == self._tab_sig:
             return
@@ -2800,6 +4050,8 @@ class IDE:
         if self._ac_on:
             self.ac_accept()
             return "break"
+        if self.snip_tab():
+            return "break"
         t = self.text
         la, lb, has_sel = self.sel_lines()
         if has_sel and la != lb:
@@ -2840,6 +4092,8 @@ class IDE:
     def on_keypress(self, e):
         ch = e.char
         if not ch or len(ch) != 1 or ch < " " or (e.state & 0x4):
+            return None
+        if not self.settings.get("autoclose", True):
             return None
         t = self.text
         nxt = t.get("insert", "insert+1c")
@@ -3175,6 +4429,7 @@ class IDE:
         t.focus_set()
 
     def on_text_escape(self, e):
+        self.snip_end()
         if self._ac_on or self._sig_on:
             self.ac_hide()
             return "break"
@@ -3200,7 +4455,24 @@ class IDE:
                 ("Create your own theme\u2026", "", self.new_theme),
                 ("Open themes folder", "", self.open_themes_folder),
                 ("Reload themes", "", self.reload_themes),
-                ("Command-line arguments\u2026", "", self.set_args), ("Welcome guide", "", self.show_guide)]
+                ("Command-line arguments\u2026", "", self.set_args), ("Welcome guide", "", self.show_guide),
+                ("Debug", "F6", self.start_debug), ("Toggle breakpoint", "F9", self.toggle_breakpoint),
+                ("Clear all breakpoints", "", self.clear_breakpoints),
+                ("Open folder\u2026", "Ctrl+Shift+O", self.open_folder), ("Close folder", "", self.close_project),
+                ("Quick open file", "Ctrl+P", self.quick_open), ("Search in files", "Ctrl+Shift+F", self.open_search),
+                ("Toggle sidebar", "Ctrl+B", self.toggle_sidebar), ("Run main file", "", self.run_main),
+                ("Set this file as the main file", "", self.set_main),
+                ("Create virtual environment", "", self.create_venv), ("Packages", "", self.open_packages),
+                ("Show console", "Ctrl+`", lambda: self.show_pane("con")), ("Show output", "", lambda: self.show_pane("out")),
+                ("Rename symbol", "F2", self.rename_symbol), ("Format code", "Alt+Shift+F", self.format_code),
+                ("Remove unused imports", "", self.remove_imports), ("Explain this code", "F1", self.explain_code),
+                ("Insert snippet", "", self.insert_snippet_menu), ("Settings", "Ctrl+,", self.open_settings),
+                ("What's new", "", self.show_whats_new),
+                ("Run tests", "F7", self.run_tests), ("Run tests in this file", "", lambda: self.run_tests(True)),
+                ("Run history", "", self.open_history), ("Show outline", "Ctrl+Shift+L", lambda: self.show_pane("outline")),
+                ("Show TODO list", "", lambda: (self.show_pane("outline"), self.outline_mode("todo"))),
+                ("Show Git", "Ctrl+Shift+G", lambda: self.show_pane("git")), ("Show tests", "", lambda: self.show_pane("tests")),
+                ("Split view", "Ctrl+\\", self.split_choose), ("Show or hide minimap", "", self.mm_toggle)]
         cmds += [("Theme: " + n, "", lambda n=n: self.set_theme(n)) for n, _k, _p in list_themes()]
         cmds += [("Example: " + n, "", lambda c=c: self.load_example(c)) for n, c in EXAMPLES]
         if items is not None:
@@ -3343,6 +4615,10 @@ class IDE:
             d = check_syntax(src)
             self.diags = [d] if d else static_check(src, self.same_py)
         self.mark_error()
+        self.mark_unused()
+        self.git_marks_update()
+        self.outline_refresh()
+        self.mm_schedule()
         self.update_problem()
         self.redraw_lnums()
 
@@ -3533,6 +4809,7 @@ class IDE:
         c.delete("all")
         cur = int(t.index("insert").split(".")[0])
         errlines = {d["line"] for d in self.all_diags()}
+        bps = set(self.bp_lines())
         i = t.index("@0,0")
         prev = None
         while i != prev:
@@ -3546,10 +4823,23 @@ class IDE:
             r = info[3] // 2 + y
             if n in errlines:
                 c.create_oval(10, r - 4, 18, r + 4, fill=C["err"], outline="")
+            gm = self.git_marks
+            if gm:
+                if n in gm[0]:
+                    c.create_rectangle(0, y, 3, y + info[3], fill=C["o_good"], outline="")
+                elif n in gm[1]:
+                    c.create_rectangle(0, y, 3, y + info[3], fill=C["amber"], outline="")
+                if n in gm[2]:
+                    c.create_polygon(0, y - 3, 7, y, 0, y + 3, fill=C["err"], outline="")
+            if n in bps:
+                c.create_oval(3, r - 5, 13, r + 5, fill=C["err"], outline=C["text"])
             if self.stepping and n == self.step_line:
                 c.create_polygon(6, r - 6, 6, r + 6, 17, r, fill=C["amber"], outline="")
+            if self.dbg_line == n and self.dbg_paused:
+                c.create_polygon(18, r - 6, 18, r + 6, 29, r, fill=C["amber"], outline="")
             prev = i
             i = t.index(f"{i}+1line")
+        self.mm_view()
 
     def update_title(self):
         name = os.path.basename(self.path) if self.path else "Untitled"
@@ -4196,6 +5486,7 @@ class IDE:
         self._tab_sig = None
         self.refresh_tabs()
         self.redraw_lnums()
+        self.mm_draw()
 
     def set_theme(self, name, save=True):
         self.theme_name = apply_theme(name)
@@ -4555,6 +5846,2083 @@ class IDE:
         except (OSError, AttributeError):
             messagebox.showinfo(APP, f"Your settings folder:\n\n{folder}")
 
+    def build_sidebar(self):
+        fam = self.ui_font.actual("family")
+        s = tk.Frame(self.pw, bg=C["chrome"])
+        self.side = s
+        head = tk.Frame(s, bg=C["chrome"])
+        head.pack(fill="x")
+        self.side_title = tk.Label(head, text="", bg=C["chrome"], fg=C["dim"], font=(fam, 9, "bold"), anchor="w",
+                                   padx=12, pady=9)
+        self.side_title.pack(side="left", fill="x", expand=True)
+        for txt, fn in (("\u2715", self.close_project), ("\u27F3", self.refresh_tree)):
+            b = tk.Label(head, text=txt, bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=7, cursor="hand2")
+            b.pack(side="right")
+            b.bind("<Button-1>", lambda e, fn=fn: fn())
+            b.bind("<Enter>", lambda e, b=b: b.config(fg=C["text"]))
+            b.bind("<Leave>", lambda e, b=b: b.config(fg=C["dim"]))
+        tk.Frame(s, height=1, bg=C["line"]).pack(fill="x")
+        sc = ttk.Scrollbar(s, orient="vertical", style="Dark.Vertical.TScrollbar")
+        sc.pack(side="right", fill="y")
+        lb = tk.Listbox(s, bg=C["chrome"], fg=C["text"], selectbackground=C["sel"], selectforeground=C["sel_fg"],
+                        activestyle="none", bd=0, highlightthickness=0, font=self.ui_font, exportselection=False,
+                        yscrollcommand=sc.set)
+        sc.config(command=lb.yview)
+        lb.pack(side="left", fill="both", expand=True)
+        lb.bind("<Button-1>", self.on_tree_click)
+        lb.bind("<Button-3>", self.on_tree_menu)
+        self.tree_lb = lb
+        self.tree_menu = tk.Menu(self.root, tearoff=0)
+
+    def in_project(self, p):
+        if not self.project or not p:
+            return False
+        a, b = os.path.normcase(os.path.abspath(p)), os.path.normcase(self.project)
+        return a == b or a.startswith(b + os.sep)
+
+    def set_sidebar(self, on):
+        if on and not self.project:
+            self.open_folder()
+            return
+        if on and not self.sidebar_on:
+            self.pw.add(self.side, before=self.left_pane, minsize=150, width=240, stretch="never")
+        elif not on and self.sidebar_on:
+            self.pw.forget(self.side)
+        self.sidebar_on = bool(on and self.project)
+
+    def toggle_sidebar(self):
+        self.set_sidebar(not self.sidebar_on)
+
+    def open_folder(self, path=None):
+        if not path:
+            path = filedialog.askdirectory(parent=self.root, title="Open a project folder",
+                                           initialdir=self.project or os.path.expanduser("~"))
+        if not path or not os.path.isdir(path):
+            return
+        self.project = os.path.abspath(path)
+        self.expanded = set()
+        self.settings["project"] = self.project
+        save_settings(self.settings)
+        self.side_title.config(text=os.path.basename(self.project).upper() or self.project)
+        self.set_sidebar(True)
+        self.refresh_tree()
+        self.root.title(f"{APP} - {os.path.basename(self.project)}")
+
+    def close_project(self):
+        self.project = None
+        self.set_sidebar(False)
+        self.settings.pop("project", None)
+        save_settings(self.settings)
+        self.root.title(APP)
+
+    def project_main(self):
+        if not self.project:
+            return None
+        m = read_project(self.project).get("main")
+        if m and os.path.isfile(os.path.join(self.project, m)):
+            return os.path.join(self.project, m)
+        for cand in ("main.py", "app.py", "__main__.py"):
+            if os.path.isfile(os.path.join(self.project, cand)):
+                return os.path.join(self.project, cand)
+        return None
+
+    def refresh_tree(self):
+        if not self.project or self.tree_lb is None:
+            return
+        if not os.path.isdir(self.project):
+            self.close_project()
+            return
+        lb = self.tree_lb
+        top = lb.yview()[0]
+        self.tree_rows = scan_tree(self.project, self.expanded)
+        main = self.project_main()
+        lb.delete(0, "end")
+        for p, depth, isdir in self.tree_rows:
+            name = os.path.basename(p)
+            if isdir:
+                mark = "\u25BE " if p in self.expanded else "\u25B8 "
+                lb.insert("end", "  " * depth + " " + mark + name)
+            else:
+                star = "  \u2605" if main and os.path.normcase(p) == os.path.normcase(main) else ""
+                lb.insert("end", "  " * depth + "     " + name + star)
+        lb.yview_moveto(top)
+
+    def tree_row_at(self, y):
+        lb = self.tree_lb
+        if not self.tree_rows:
+            return None, -1
+        i = lb.nearest(y)
+        bb = lb.bbox(i) if 0 <= i < len(self.tree_rows) else None
+        if not bb or y > bb[1] + bb[3]:
+            return None, -1
+        return self.tree_rows[i], i
+
+    def on_tree_click(self, e):
+        row, i = self.tree_row_at(e.y)
+        if row is None:
+            return "break"
+        path, _depth, isdir = row
+        if isdir:
+            if path in self.expanded:
+                self.expanded.discard(path)
+            else:
+                self.expanded.add(path)
+            self.refresh_tree()
+        else:
+            if os.path.splitext(path)[1].lower() in BINARY_EXT:
+                self.open_external(path)
+            else:
+                self.open_path(path)
+        return "break"
+
+    def open_external(self, path):
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(path)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except (OSError, AttributeError):
+            messagebox.showinfo(APP, f"PyIDE cannot show this kind of file:\n{path}")
+
+    def on_tree_menu(self, e):
+        row, _i = self.tree_row_at(e.y)
+        m = self.tree_menu
+        m.delete(0, "end")
+        base = (row[0] if row[2] else os.path.dirname(row[0])) if row else self.project
+        m.add_command(label="New file\u2026", command=lambda: self.tree_new(base, False))
+        m.add_command(label="New folder\u2026", command=lambda: self.tree_new(base, True))
+        if row:
+            m.add_separator()
+            m.add_command(label="Rename\u2026", command=lambda: self.tree_rename(row[0]))
+            m.add_command(label="Delete\u2026", command=lambda: self.tree_delete(row[0]))
+            if not row[2] and row[0].lower().endswith(".py"):
+                m.add_command(label="Set as the project's main file", command=lambda: self.set_main(row[0]))
+        m.add_separator()
+        m.add_command(label="Show in file manager", command=lambda: self.open_external(base))
+        m.tk_popup(e.x_root, e.y_root)
+        return "break"
+
+    def tree_new(self, base, isdir):
+        name = simpledialog.askstring(APP, "Name of the new folder:" if isdir else "Name of the new file:",
+                                      parent=self.root, initialvalue="" if isdir else "new_file.py")
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        if any(c in name for c in '\\/:*?"<>|') or name in (".", ".."):
+            messagebox.showerror(APP, "A name cannot contain these characters:  \\ / : * ? \" < > |")
+            return
+        path = os.path.join(base, name)
+        if os.path.exists(path):
+            messagebox.showerror(APP, f"{name} already exists.")
+            return
+        try:
+            if isdir:
+                os.makedirs(path)
+            else:
+                with open(path, "w", encoding="utf-8", newline="\n"):
+                    pass
+        except OSError as ex:
+            messagebox.showerror(APP, f"Could not create it:\n{ex}")
+            return
+        self.expanded.add(base)
+        self.refresh_tree()
+        if not isdir:
+            self.open_path(path)
+
+    def tree_rename(self, path):
+        old = os.path.basename(path)
+        name = simpledialog.askstring(APP, f"Rename {old} to:", parent=self.root, initialvalue=old)
+        if not name or not name.strip() or name.strip() == old:
+            return
+        name = name.strip()
+        if any(c in name for c in '\\/:*?"<>|'):
+            messagebox.showerror(APP, "A name cannot contain these characters:  \\ / : * ? \" < > |")
+            return
+        new = os.path.join(os.path.dirname(path), name)
+        if os.path.exists(new):
+            messagebox.showerror(APP, f"{name} already exists.")
+            return
+        try:
+            os.rename(path, new)
+        except OSError as ex:
+            messagebox.showerror(APP, f"Could not rename it:\n{ex}")
+            return
+        for d in self.docs:
+            if d.path:
+                a, b = os.path.normcase(os.path.abspath(d.path)), os.path.normcase(path)
+                if a == b:
+                    d.path = new
+                elif a.startswith(b + os.sep):
+                    d.path = new + d.path[len(path):]
+        if path in self.expanded:
+            self.expanded = {new + p[len(path):] if p == path or p.startswith(path + os.sep) else p for p in self.expanded}
+        self.refresh_tree()
+        self.refresh_tabs()
+        self.update_title()
+
+    def tree_delete(self, path):
+        isdir = os.path.isdir(path)
+        what = f"the folder {os.path.basename(path)} and everything in it" if isdir else os.path.basename(path)
+        if not messagebox.askyesno(APP, f"Delete {what}?\n\nThis cannot be undone.", icon="warning"):
+            return
+        try:
+            if isdir:
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError as ex:
+            messagebox.showerror(APP, f"Could not delete it:\n{ex}")
+            return
+        self.refresh_tree()
+
+    def set_main(self, path=None):
+        path = path or self.path
+        if not self.project or not path or not self.in_project(path):
+            messagebox.showinfo(APP, "Open a project folder first, then choose a file inside it.")
+            return
+        cfg = read_project(self.project)
+        cfg["main"] = os.path.relpath(path, self.project).replace("\\", "/")
+        if write_project(self.project, cfg):
+            self.refresh_tree()
+            self.st_problem.config(text=f"Main file: {cfg['main']}")
+
+    def run_main(self):
+        m = self.project_main()
+        if not m:
+            messagebox.showinfo(APP, "This project has no main file yet. Right-click a .py file in the sidebar and "
+                                     "choose \"Set as the project's main file\".")
+            return
+        self.open_path(m)
+        self.run()
+
+    def run_python(self):
+        vp = venv_python(self.project) if self.project else None
+        if vp and (not self.path or self.in_project(self.path)):
+            return vp
+        return self.py
+
+    def quick_open(self):
+        if not self.project:
+            self.open_folder()
+            if not self.project:
+                return
+        items = [(rel, "", lambda rel=rel: self.open_path(os.path.join(self.project, rel)))
+                 for rel in project_files(self.project)]
+        self.open_palette(items)
+
+    def open_search(self):
+        if not self.project:
+            self.open_folder()
+            if not self.project:
+                return
+        if self._search_win is not None:
+            try:
+                self._search_win.lift()
+                self._search_entry.focus_set()
+                return
+            except tk.TclError:
+                self._search_win = None
+        r = self.root
+        win = tk.Toplevel(r)
+        self._search_win = win
+        win.title("Search in files")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        w, h = 680, 480
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + 60}+{r.winfo_rooty() + 60}")
+        fam = self.ui_font.actual("family")
+        top = tk.Frame(win, bg=C["bg"])
+        top.pack(fill="x", padx=16, pady=(14, 6))
+        ent = tk.Entry(top, bg=C["panel"], fg=C["text"], insertbackground=C["caret_col"], relief="flat",
+                       font=(fam, 11), highlightthickness=1, highlightbackground=C["line"], highlightcolor=C["accent"])
+        ent.pack(side="left", fill="x", expand=True, ipady=5)
+        self._search_entry = ent
+        try:
+            sel = self.text.get("sel.first", "sel.last")
+            if sel and "\n" not in sel:
+                ent.insert(0, sel)
+        except tk.TclError:
+            pass
+        opts = tk.Frame(win, bg=C["bg"])
+        opts.pack(fill="x", padx=16)
+        vcase, vreg, vwhole = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
+        for txt, v in (("Match case", vcase), ("Regular expression", vreg), ("Whole word", vwhole)):
+            tk.Checkbutton(opts, text=txt, variable=v, bg=C["bg"], fg=C["dim"], selectcolor=C["panel"],
+                           activebackground=C["bg"], activeforeground=C["text"], bd=0, highlightthickness=0,
+                           font=self.ui_font).pack(side="left", padx=(0, 14))
+        status = tk.Label(win, text="Type something and press Enter.", bg=C["bg"], fg=C["dim"], font=self.ui_font,
+                          anchor="w")
+        status.pack(fill="x", padx=16, pady=(8, 4))
+        sc = ttk.Scrollbar(win, orient="vertical", style="Dark.Vertical.TScrollbar")
+        sc.pack(side="right", fill="y", pady=(0, 12), padx=(0, 6))
+        lb = tk.Listbox(win, bg=C["panel"], fg=C["text"], selectbackground=C["sel"], selectforeground=C["sel_fg"],
+                        activestyle="none", bd=0, highlightthickness=0, font=self.font, exportselection=False,
+                        yscrollcommand=sc.set)
+        sc.config(command=lb.yview)
+        lb.pack(fill="both", expand=True, padx=(16, 0), pady=(0, 12))
+        found = []
+
+        def go(e=None):
+            q = ent.get()
+            if not q:
+                return
+            status.config(text="Searching\u2026")
+            win.update_idletasks()
+            try:
+                res, trunc = search_project(self.project, q, vcase.get(), vreg.get(), vwhole.get())
+            except ValueError as ex:
+                status.config(text=f"That is not a valid pattern: {ex}")
+                return
+            found[:] = res
+            lb.delete(0, "end")
+            for rel, ln, txt in res:
+                lb.insert("end", f"{rel}:{ln}    {txt}")
+            files = len({r[0] for r in res})
+            status.config(text=(f"{len(res)} matches in {files} file{'s' if files != 1 else ''}"
+                                + ("  (showing the first ones)" if trunc else "")) if res else "Nothing found.")
+
+        def open_hit(e=None):
+            s = lb.curselection()
+            if not s:
+                return
+            rel, ln, _t = found[s[0]]
+            self.open_path(os.path.join(self.project, rel))
+            self.goto_line(ln)
+
+        def close(e=None):
+            self._search_win = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+        ent.bind("<Return>", go)
+        lb.bind("<Double-Button-1>", open_hit)
+        lb.bind("<Return>", open_hit)
+        win.bind("<Escape>", close)
+        win.protocol("WM_DELETE_WINDOW", close)
+        ent.focus_set()
+        if ent.get():
+            go()
+
+    def bp_lines(self, d=None):
+        t = (d or self.doc).text
+        rng = t.tag_ranges("bp")
+        out = set()
+        for i in range(0, len(rng), 2):
+            a = int(str(rng[i]).split(".")[0])
+            b, bc = (int(x) for x in str(rng[i + 1]).split("."))
+            out.update(range(a, (b - 1 if bc == 0 else b) + 1))
+        return sorted(out)
+
+    def toggle_breakpoint(self, line=None):
+        t = self.text
+        if line is None:
+            line = int(t.index("insert").split(".")[0])
+        if line in self.bp_lines():
+            t.tag_remove("bp", f"{line}.0", f"{line + 1}.0")
+        else:
+            t.tag_add("bp", f"{line}.0", f"{line + 1}.0")
+        self.redraw_lnums()
+
+    def clear_breakpoints(self):
+        for d in self.docs:
+            d.text.tag_remove("bp", "1.0", "end")
+        self.redraw_lnums()
+
+    def on_gutter_click(self, e):
+        t = self.text
+        try:
+            line = int(t.index(f"@0,{e.y}").split(".")[0])
+        except (tk.TclError, ValueError):
+            return
+        self.toggle_breakpoint(line)
+
+    def all_breaks(self):
+        out = {}
+        for d in self.docs:
+            lines = self.bp_lines(d)
+            if not lines:
+                continue
+            if d.path:
+                out[os.path.abspath(d.path)] = lines
+            elif d is self.run_doc and self.tmpdir:
+                out[os.path.abspath(os.path.join(self.tmpdir, "main.py"))] = lines
+        return out
+
+    def start_debug(self):
+        if self.dbg_paused:
+            return self.dbg_cmd("continue")
+        self.run(debug=True)
+
+    def dbg_prepare(self, rid):
+        if self.tmpdir is None:
+            self.tmpdir = tempfile.mkdtemp(prefix="pyide_")
+        runner = os.path.join(self.tmpdir, "pyide_debug.py")
+        with open(runner, "w", encoding="utf-8", newline="\n") as f:
+            f.write(DEBUG_SRC)
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        first = {"cmd": "start", "breaks": self.all_breaks(), "watches": list(self.watches),
+                 "stop_first": not self.all_breaks()}
+        threading.Thread(target=self.dbg_serve, args=(srv, rid, first), daemon=True).start()
+        return runner, str(port)
+
+    def dbg_serve(self, srv, rid, first):
+        conn = None
+        try:
+            srv.settimeout(30)
+            conn, _addr = srv.accept()
+        except OSError:
+            self.q.put((rid, "dbg", {"t": "fail"}))
+            return
+        finally:
+            try:
+                srv.close()
+            except OSError:
+                pass
+        conn.settimeout(None)
+        self.dbg_conn = conn
+        try:
+            conn.sendall((json.dumps(first) + "\n").encode("utf-8"))
+            for line in conn.makefile("r", encoding="utf-8"):
+                try:
+                    self.q.put((rid, "dbg", json.loads(line)))
+                except ValueError:
+                    pass
+        except OSError:
+            pass
+
+    def dbg_send(self, obj):
+        c = self.dbg_conn
+        if c is None:
+            return False
+        try:
+            c.sendall((json.dumps(obj) + "\n").encode("utf-8"))
+            return True
+        except OSError:
+            return False
+
+    def dbg_cmd(self, cmd, **extra):
+        if not self.dbg_on:
+            return
+        msg = {"cmd": cmd, "breaks": self.all_breaks(), "watches": list(self.watches)}
+        msg.update(extra)
+        if not self.dbg_send(msg):
+            return
+        if cmd in ("continue", "over", "into", "out"):
+            self.dbg_paused = False
+            self.clear_dbg_line()
+            self.dbg_status("Running\u2026")
+            self.dbg_btns_state()
+
+    def dbg_step(self, cmd):
+        if self.dbg_paused:
+            self.dbg_cmd(cmd)
+
+    def dbg_event(self, m):
+        t = m.get("t")
+        if t == "pause":
+            self.dbg_data = m
+            self.dbg_paused = True
+            self.dbg_sel = m.get("frame", 0)
+            self.dbg_show()
+        elif t == "fail":
+            self.out_write("err", "The debugger could not connect. Try again, or use Run (F5).\n")
+        elif t == "end":
+            pass
+
+    def dbg_select(self, i):
+        if self.dbg_paused:
+            self.dbg_send({"cmd": "frame", "i": i})
+
+    def clear_dbg_line(self):
+        self.dbg_line = None
+        for d in self.docs:
+            d.text.tag_remove("stepline", "1.0", "end")
+        self.redraw_lnums()
+
+    def show_location(self, path, line):
+        target = None
+        for d in self.docs:
+            if d.path and os.path.normcase(os.path.abspath(d.path)) == os.path.normcase(os.path.abspath(path)):
+                target = d
+        if target is None and self.tmpdir and os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+                os.path.abspath(os.path.join(self.tmpdir, "main.py"))):
+            target = self.run_doc
+        if target is None and os.path.isfile(path):
+            self.open_path(path, remember=False)
+            target = self.doc
+        if target is None:
+            return
+        if target is not self.doc:
+            self.switch_to(target)
+        for d in self.docs:
+            d.text.tag_remove("stepline", "1.0", "end")
+        t = target.text
+        t.tag_add("stepline", f"{line}.0", f"{line + 1}.0")
+        t.mark_set("insert", f"{line}.0")
+        t.see(f"{line}.0")
+        self.dbg_line = line
+        self.redraw_lnums()
+
+    def dbg_show(self):
+        m = self.dbg_data
+        stack = m.get("stack") or []
+        if not stack:
+            return
+        sel = min(self.dbg_sel, len(stack) - 1)
+        path, line, func = stack[sel]
+        self.show_location(path, line)
+        self.dbg_status(f"Paused at line {line}" + (f" in {func}" if func != "<module>" else ""))
+        v = self.dbg_txt
+        v.config(state="normal")
+        v.delete("1.0", "end")
+        v.insert("end", "Call stack\n", "h")
+        for i, (p, ln, fn) in enumerate(stack):
+            tag = f"stk{i}"
+            label = f"  {fn if fn != '<module>' else 'main program'}   {os.path.basename(p)}:{ln}\n"
+            v.insert("end", label, (tag, "cur") if i == sel else (tag,))
+            v.tag_bind(tag, "<Button-1>", lambda e, i=i: self.dbg_select(i))
+            v.tag_configure(tag)
+        for title, rows in (("Variables", m.get("locals") or []), ("Globals", m.get("globals") or [])):
+            if not rows:
+                continue
+            v.insert("end", "\n" + title + "\n", "h")
+            for name, typ, val in rows:
+                v.insert("end", "  " + name, "n")
+                v.insert("end", " = ", "dim")
+                v.insert("end", val, "val")
+                v.insert("end", "   " + typ + "\n", "dim")
+        v.insert("end", "\nWatch", "h")
+        v.insert("end", "   (type an expression below; click one to remove it)\n", "dim")
+        for i, (expr, val) in enumerate(m.get("watch") or []):
+            tag = f"wch{i}"
+            bad = val.startswith("<") and "Error" in val
+            v.insert("end", "  " + expr, ("n", tag))
+            v.insert("end", " = ", ("dim", tag))
+            v.insert("end", val + "\n", ("err" if bad else "val", tag))
+            v.tag_bind(tag, "<Button-1>", lambda e, i=i: self.remove_watch(i))
+        v.config(state="disabled")
+        self.dbg_btns_state()
+
+    def dbg_status(self, text):
+        if self.dbg_lbl is not None:
+            self.dbg_lbl.config(text=text)
+
+    def dbg_btns_state(self):
+        st = "normal" if self.dbg_paused else "disabled"
+        for b in self.dbg_btn_list:
+            b.config(state=st)
+
+    def add_watch(self, e=None):
+        s = self.dbg_entry.get().strip()
+        if s and s not in self.watches:
+            self.watches.append(s)
+        self.dbg_entry.delete(0, "end")
+        if self.dbg_paused:
+            self.dbg_send({"cmd": "watch", "watches": list(self.watches)})
+
+    def remove_watch(self, i):
+        if 0 <= i < len(self.watches):
+            del self.watches[i]
+            if self.dbg_paused:
+                self.dbg_send({"cmd": "watch", "watches": list(self.watches)})
+
+    def build_debug_panel(self, right):
+        fam = self.ui_font.actual("family")
+        df = tk.Frame(right, bg=C["step_bg"])
+        self.dbg_frame = df
+        row = tk.Frame(df, bg=C["step_bg"], padx=10, pady=8)
+        row.pack(fill="x")
+        self.dbg_lbl = tk.Label(row, text="", bg=C["step_bg"], fg=C["amber"], font=(fam, 10, "bold"), anchor="w")
+        self.dbg_lbl.pack(side="left")
+        self.dbg_btn_list = []
+        for txt, cmd in (("Stop", None), ("Out", "out"), ("Into", "into"), ("Over", "over"), ("Continue", "continue")):
+            if cmd is None:
+                b = tk.Button(row, text=txt, command=self.stop, bd=0, relief="flat", padx=10, pady=3,
+                              bg=C["step_btn"], fg=C["step_btn_fg"], activebackground=C["step_btn_act"],
+                              activeforeground=C["step_btn_fg"], cursor="hand2", font=(fam, 9))
+            else:
+                b = tk.Button(row, text=txt, command=lambda c=cmd: self.dbg_step(c), bd=0, relief="flat", padx=10,
+                              pady=3, bg=C["step_btn"], fg=C["step_btn_fg"], activebackground=C["step_btn_act"],
+                              activeforeground=C["step_btn_fg"], cursor="hand2", font=(fam, 9),
+                              disabledforeground=C["disabled"])
+                self.dbg_btn_list.append(b)
+            b.pack(side="right", padx=(4, 0))
+        sc = ttk.Scrollbar(df, orient="vertical", style="Dark.Vertical.TScrollbar")
+        txt = tk.Text(df, height=14, wrap="none", state="disabled", font=self.font, bg=C["step_in"], fg=C["vars_fg"],
+                      bd=0, highlightthickness=0, padx=10, pady=6, cursor="arrow", yscrollcommand=sc.set,
+                      selectbackground=C["sel"])
+        sc.config(command=txt.yview)
+        ent_row = tk.Frame(df, bg=C["step_bg"], padx=10, pady=6)
+        ent_row.pack(side="bottom", fill="x")
+        tk.Label(ent_row, text="Watch", bg=C["step_bg"], fg=C["dim"], font=self.ui_font).pack(side="left", padx=(0, 8))
+        self.dbg_entry = tk.Entry(ent_row, bg=C["bg"], fg=C["outfg"], insertbackground=C["caret_col"], relief="flat",
+                                  font=self.font)
+        self.dbg_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self.dbg_entry.bind("<Return>", self.add_watch)
+        sc.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+        txt.tag_configure("h", foreground=C["vars_h"], font=self.font_bold())
+        txt.tag_configure("n", foreground=SYN["v"])
+        txt.tag_configure("val", foreground=SYN["s"])
+        txt.tag_configure("dim", foreground=C["vars_dim"])
+        txt.tag_configure("err", foreground=C["o_err"])
+        txt.tag_configure("cur", background=C["stepline"])
+        self.dbg_txt = txt
+
+    def dbg_end(self):
+        was = self.dbg_on
+        self.dbg_on = False
+        self.dbg_paused = False
+        self.dbg_data = None
+        c, self.dbg_conn = self.dbg_conn, None
+        if c is not None:
+            try:
+                c.close()
+            except OSError:
+                pass
+        if was:
+            self.clear_dbg_line()
+            try:
+                self.dbg_frame.pack_forget()
+            except tk.TclError:
+                pass
+
+    def show_debug_panel(self):
+        self.dbg_frame.pack(side="top", fill="x", after=self._head)
+        self.dbg_txt.config(state="normal")
+        self.dbg_txt.delete("1.0", "end")
+        self.dbg_txt.config(state="disabled")
+        self.dbg_status("Starting\u2026")
+        self.dbg_btns_state()
+        self.show_pane("out")
+
+    def build_console(self, right):
+        cf = tk.Frame(right, bg=C["term"])
+        self.con_frame = cf
+        row = tk.Frame(cf, bg=C["chrome"], padx=10, pady=8)
+        row.pack(side="bottom", fill="x")
+        tk.Label(row, text=">>>", bg=C["chrome"], fg=C["cyan"], font=self.font).pack(side="left", padx=(0, 8))
+        for txt, fn in (("Restart", self.con_restart), ("Load this file", self.con_load), ("Clear", self.con_clear)):
+            b = tk.Label(row, text=txt, bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=8, cursor="hand2")
+            b.pack(side="right")
+            b.bind("<Button-1>", lambda e, fn=fn: fn())
+            b.bind("<Enter>", lambda e, b=b: b.config(fg=C["text"]))
+            b.bind("<Leave>", lambda e, b=b: b.config(fg=C["dim"]))
+        self.con_entry = tk.Entry(row, bg=C["bg"], fg=C["outfg"], insertbackground=C["caret_col"], relief="flat",
+                                  font=self.font)
+        self.con_entry.pack(side="left", fill="x", expand=True, ipady=4)
+        self.con_entry.bind("<Return>", self.con_send)
+        self.con_entry.bind("<Up>", lambda e: self.con_history(-1))
+        self.con_entry.bind("<Down>", lambda e: self.con_history(1))
+        self.con_entry.bind("<Control-l>", lambda e: (self.con_clear(), "break")[1])
+        sc = ttk.Scrollbar(cf, orient="vertical", style="Dark.Vertical.TScrollbar")
+        sc.pack(side="right", fill="y")
+        t = tk.Text(cf, wrap="char", state="disabled", font=self.font, bg=C["term"], fg=C["outfg"], bd=0,
+                    highlightthickness=0, padx=12, pady=8, selectbackground=C["sel"], cursor="arrow",
+                    yscrollcommand=sc.set)
+        sc.config(command=t.yview)
+        t.pack(side="left", fill="both", expand=True)
+        t.tag_configure("err", foreground=C["o_err"])
+        t.tag_configure("in", foreground=C["cyan"])
+        t.tag_configure("meta", foreground=C["o_meta"])
+        self.con = t
+
+    def con_write(self, tag, s):
+        t = self.con
+        t.config(state="normal")
+        t.insert("end", s, tag)
+        t.see("end")
+        t.config(state="disabled")
+
+    def con_start(self):
+        p = self.con_proc
+        if p is not None and p.poll() is None:
+            return
+        if self._det.is_alive():
+            self._det.join()
+        py = self.run_python() or self.py
+        if not py:
+            self.con_write("err", "Python was not found.\n")
+            return
+        if self.tmpdir is None:
+            self.tmpdir = tempfile.mkdtemp(prefix="pyide_")
+        runner = os.path.join(self.tmpdir, "pyide_console.py")
+        with open(runner, "w", encoding="utf-8", newline="\n") as f:
+            f.write(REPL_SRC)
+        cwd = self.project or (os.path.dirname(self.path) if self.path else os.path.expanduser("~"))
+        self.crid += 1
+        rid = self.crid
+        try:
+            p = subprocess.Popen([py, "-u", runner], cwd=cwd, env=self.child_env(),
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as ex:
+            self.con_write("err", f"Could not start Python: {ex}\n")
+            return
+        self.con_proc = p
+        a = threading.Thread(target=pump, args=(p.stdout, "con_out", self.q, rid), daemon=True)
+        b = threading.Thread(target=pump, args=(p.stderr, "con_err", self.q, rid), daemon=True)
+        a.start()
+        b.start()
+
+        def waiter():
+            a.join()
+            b.join()
+            self.q.put((rid, "con_done", p.wait()))
+        threading.Thread(target=waiter, daemon=True).start()
+
+    def con_stop(self):
+        p = self.con_proc
+        self.crid += 1
+        if p is not None and p.poll() is None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+        self.con_proc = None
+
+    def con_restart(self):
+        self.con_stop()
+        self.con_clear()
+        self.con_start()
+
+    def con_clear(self):
+        self.con.config(state="normal")
+        self.con.delete("1.0", "end")
+        self.con.config(state="disabled")
+
+    def con_event(self, rid, kind, payload):
+        if rid != self.crid:
+            return
+        if kind == "con_out":
+            self.con_write("", payload)
+        elif kind == "con_err":
+            self.con_write("err", payload)
+        elif kind == "con_done":
+            self.con_write("meta", "\n[console closed. Press Restart to start a new one]\n")
+            self.con_proc = None
+
+    def con_send_line(self, line):
+        p = self.con_proc
+        if p is None or p.poll() is not None:
+            self.con_start()
+            p = self.con_proc
+            if p is None:
+                return
+        self.con_write("in", line + "\n")
+        try:
+            p.stdin.write((line + "\n").encode("utf-8"))
+            p.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def con_send(self, e=None):
+        line = self.con_entry.get()
+        self.con_entry.delete(0, "end")
+        if line.strip() and (not self.con_hist or self.con_hist[-1] != line):
+            self.con_hist.append(line)
+        self.con_hi = len(self.con_hist)
+        self.con_send_line(line)
+        return "break"
+
+    def con_history(self, step):
+        if not self.con_hist:
+            return "break"
+        self.con_hi = max(0, min(len(self.con_hist), self.con_hi + step))
+        self.con_entry.delete(0, "end")
+        if self.con_hi < len(self.con_hist):
+            self.con_entry.insert(0, self.con_hist[self.con_hi])
+        return "break"
+
+    def con_load(self):
+        if not self.path:
+            messagebox.showinfo(APP, "Save the file first, then it can be loaded into the console.")
+            return
+        if self.dirty and not self.save():
+            return
+        self.show_pane("con")
+        self.con_send_line(f"globals().update(__import__('runpy').run_path({self.path!r}))")
+
+    def side_event(self, kind, payload):
+        if kind == "pkg_done":
+            token, ok, text = payload
+            cb = self._pkg_cbs.pop(token, None)
+            if cb:
+                cb(ok, text)
+
+    def run_tool(self, args, cb, cwd=None):
+        py = self.run_python() or self.py
+        if not py:
+            cb(False, "Python was not found.")
+            return
+        self._pkg_n += 1
+        token = self._pkg_n
+        self._pkg_cbs[token] = cb
+
+        def work():
+            try:
+                r = subprocess.run([py] + args, cwd=cwd, env=self.child_env(), capture_output=True, timeout=600,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                text = (r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace"))
+                self.q.put((0, "pkg_done", (token, r.returncode == 0, text)))
+            except (OSError, subprocess.SubprocessError) as ex:
+                self.q.put((0, "pkg_done", (token, False, str(ex))))
+        threading.Thread(target=work, daemon=True).start()
+
+    def create_venv(self):
+        if not self.project:
+            messagebox.showinfo(APP, "Open a project folder first (Project > Open folder).")
+            return
+        if venv_python(self.project):
+            messagebox.showinfo(APP, "This project already has a virtual environment (.venv).")
+            return
+        if self.py and self.py_version.endswith("(bundled)"):
+            messagebox.showinfo(APP, "The Python that comes with PyIDE cannot make virtual environments. "
+                                     "Install Python from python.org and restart PyIDE.")
+            return
+        self.st_problem.config(text="Creating the virtual environment\u2026")
+
+        def done(ok, text):
+            if ok:
+                self.st_problem.config(text="Virtual environment created. PyIDE now runs this project with it")
+                self.refresh_tree()
+                self.expanded.discard(os.path.join(self.project, ".venv"))
+            else:
+                messagebox.showerror(APP, "Could not create the environment:\n\n" + text[-800:])
+        self.run_tool(["-m", "venv", os.path.join(self.project, ".venv")], done)
+
+    def open_packages(self):
+        if self._pkg_win is not None:
+            try:
+                self._pkg_win.lift()
+                return
+            except tk.TclError:
+                self._pkg_win = None
+        r = self.root
+        win = tk.Toplevel(r)
+        self._pkg_win = win
+        win.title("Packages")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        w, h = 560, 540
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + 80}+{r.winfo_rooty() + 50}")
+        fam = self.ui_font.actual("family")
+        py = self.run_python() or self.py or "not found"
+        env = "this project's virtual environment" if (self.project and venv_python(self.project) == py) \
+            else "the main Python"
+        tk.Label(win, text="Packages", bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"), anchor="w").pack(
+            fill="x", padx=20, pady=(16, 0))
+        tk.Label(win, text=f"Showing {env}", bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w").pack(
+            fill="x", padx=20, pady=(0, 8))
+        status = tk.Label(win, text="Loading\u2026", bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w")
+        status.pack(side="bottom", fill="x", padx=20, pady=(0, 12))
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(side="bottom", fill="x", padx=20, pady=8)
+        row = tk.Frame(win, bg=C["bg"])
+        row.pack(side="bottom", fill="x", padx=20)
+        sc = ttk.Scrollbar(win, orient="vertical", style="Dark.Vertical.TScrollbar")
+        sc.pack(side="right", fill="y", padx=(0, 6), pady=(0, 8))
+        lb = tk.Listbox(win, bg=C["panel"], fg=C["text"], selectbackground=C["sel"], selectforeground=C["sel_fg"],
+                        activestyle="none", bd=0, highlightthickness=0, font=self.font, exportselection=False,
+                        yscrollcommand=sc.set)
+        sc.config(command=lb.yview)
+        lb.pack(fill="both", expand=True, padx=(20, 0), pady=(0, 8))
+        ent = tk.Entry(row, bg=C["panel"], fg=C["text"], insertbackground=C["caret_col"], relief="flat",
+                       font=(fam, 11), highlightthickness=1, highlightbackground=C["line"], highlightcolor=C["accent"])
+        ent.pack(side="left", fill="x", expand=True, ipady=5)
+        names = []
+
+        def btn(parent, text, fn, main=False):
+            b = tk.Button(parent, text=text, command=fn, bd=0, relief="flat", padx=14, pady=6, cursor="hand2",
+                          bg=C["run"] if main else C["btn"], fg="#fff" if main else C["text"],
+                          activebackground=C["run_hi"] if main else C["btn_act"],
+                          activeforeground="#fff" if main else C["text"], font=(fam, 10, "bold" if main else "normal"))
+            return b
+
+        def load():
+            status.config(text="Loading\u2026")
+
+            def got(ok, text):
+                lb.delete(0, "end")
+                names.clear()
+                if not ok:
+                    status.config(text="pip is not available for this Python." if "No module named pip" in text
+                                  else "Could not read the package list.")
+                    return
+                for n, v in parse_pip_list(text[text.find("["):]):
+                    names.append(n)
+                    lb.insert("end", f"  {n}   {v}")
+                status.config(text=f"{len(names)} packages installed")
+            self.run_tool(["-m", "pip", "list", "--format=json", "--disable-pip-version-check"], got)
+
+        def install(e=None):
+            pkg = ent.get().strip()
+            if not pkg:
+                return
+            status.config(text=f"Installing {pkg}\u2026")
+
+            def done(ok, text):
+                status.config(text=f"Installed {pkg}." if ok else "Install failed: " + text.strip().splitlines()[-1][:120]
+                              if text.strip() else "Install failed.")
+                if ok:
+                    ent.delete(0, "end")
+                    load()
+            self.run_tool(["-m", "pip", "install", pkg, "--disable-pip-version-check"], done)
+
+        def uninstall():
+            s = lb.curselection()
+            if not s:
+                return
+            pkg = names[s[0]]
+            if not messagebox.askyesno(APP, f"Uninstall {pkg}?", parent=win):
+                return
+            status.config(text=f"Removing {pkg}\u2026")
+
+            def done(ok, text):
+                status.config(text=f"Removed {pkg}." if ok else "Could not remove it.")
+                load()
+            self.run_tool(["-m", "pip", "uninstall", "-y", pkg], done)
+
+        def freeze():
+            if not self.project:
+                messagebox.showinfo(APP, "Open a project folder first. The file is saved inside it.", parent=win)
+                return
+
+            def done(ok, text):
+                if not ok:
+                    status.config(text="Could not list the packages.")
+                    return
+                p = os.path.join(self.project, "requirements.txt")
+                try:
+                    with open(p, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(text)
+                    status.config(text="Saved requirements.txt in the project folder.")
+                    self.refresh_tree()
+                except OSError as ex:
+                    status.config(text=f"Could not save: {ex}")
+            self.run_tool(["-m", "pip", "freeze", "--disable-pip-version-check"], done)
+
+        def close(e=None):
+            self._pkg_win = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+        btn(row, "Install", install, True).pack(side="left", padx=(8, 0))
+        btn(foot, "Uninstall selected", uninstall).pack(side="left")
+        btn(foot, "Save requirements.txt", freeze).pack(side="left", padx=8)
+        btn(foot, "Refresh", load).pack(side="right")
+        ent.bind("<Return>", install)
+        win.bind("<Escape>", close)
+        win.protocol("WM_DELETE_WINDOW", close)
+        ent.focus_set()
+        load()
+
+    def update_lint_label(self):
+        n = len(self.text.tag_ranges("unused")) // 2
+        self.st_lint.config(text=f"{n} unused" if n else "")
+
+    def mark_unused(self):
+        t = self.text
+        t.tag_remove("unused", "1.0", "end")
+        if self.settings.get("lint", True) and (not self.path or self.path.lower().endswith((".py", ".pyw"))):
+            for d in lint_source(self._diag_src or self.get_src()):
+                t.tag_add("unused", f"{d['line']}.{d['col']}", f"{d['line']}.{d['end_col']}")
+        self.update_lint_label()
+
+    def show_lint(self):
+        t = self.text
+        rng = t.tag_ranges("unused")
+        items = []
+        for i in range(0, len(rng), 2):
+            word = t.get(rng[i], rng[i + 1])
+            line = int(str(rng[i]).split(".")[0])
+            items.append((f"'{word}' is not used", f"line {line}", lambda line=line: self.goto_line(line)))
+        if items:
+            self.open_palette(items)
+
+    def remove_imports(self):
+        old = self.get_src()
+        new = remove_unused_imports(old)
+        if new == old:
+            self.st_problem.config(text="No unused imports")
+            return
+        self.replace_buffer(old, new)
+        self.st_problem.config(text="Removed the unused imports")
+
+    def format_code(self):
+        old = self.get_src()
+        new, status = format_source(old + "\n")
+        new = new.rstrip("\n")
+        if status == "syntax":
+            self.st_problem.config(text="Fix the error first, then format")
+        elif status == "unsafe":
+            self.st_problem.config(text="Could not format this safely, so nothing was changed")
+        elif new == old:
+            self.st_problem.config(text="Already tidy")
+        else:
+            self.replace_buffer(old, new)
+            self.st_problem.config(text="Formatted (Ctrl+Z undoes it)")
+
+    def word_at_cursor(self):
+        t = self.text
+        w = t.get("insert wordstart", "insert wordend").strip()
+        return w if re.fullmatch(r"[A-Za-z_]\w*", w) else ""
+
+    def rename_symbol(self):
+        old = self.word_at_cursor()
+        if not old:
+            self.st_problem.config(text="Put the cursor on a name first")
+            return
+        new = simpledialog.askstring(APP, f"Rename '{old}' everywhere to:", parent=self.root, initialvalue=old)
+        if not new or new == old:
+            return
+        new = new.strip()
+        if not valid_name(new):
+            messagebox.showerror(APP, f"'{new}' is not a valid name.")
+            return
+        plan = []
+        seen = set()
+        for d in self.docs:
+            src = d.text.get("1.0", "end-1c")
+            out, n = rename_in_source(src, old, new)
+            if n:
+                plan.append(("doc", d, out, n))
+            if d.path:
+                seen.add(os.path.normcase(os.path.abspath(d.path)))
+        if self.project:
+            for rel in project_files(self.project):
+                p = os.path.join(self.project, rel)
+                if not rel.endswith(".py") or os.path.normcase(p) in seen:
+                    continue
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        src = f.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                out, n = rename_in_source(src.replace("\r\n", "\n"), old, new)
+                if n:
+                    plan.append(("file", p, out, n))
+        total = sum(x[3] for x in plan)
+        if not total:
+            self.st_problem.config(text=f"'{old}' was not found")
+            return
+        names = []
+        for kind, target, _o, n in plan[:8]:
+            names.append(f"  {self.doc_name(target) if kind == 'doc' else os.path.relpath(target, self.project)}: {n}")
+        if not messagebox.askyesno(APP, f"Rename {total} place{'s' if total != 1 else ''} from '{old}' to '{new}'?\n\n"
+                                        + "\n".join(names) + ("\n  \u2026" if len(plan) > 8 else "")
+                                        + "\n\nIt renames every name that matches, including attributes with the "
+                                          "same name (like obj." + old + "). Files that are not open are saved straight away."):
+            return
+        here = self.doc
+        for kind, target, out, _n in plan:
+            if kind == "doc":
+                self.switch_to(target)
+                self.replace_buffer(self.get_src(), out)
+            else:
+                try:
+                    with open(target, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(out)
+                except OSError as ex:
+                    messagebox.showerror(APP, f"Could not save {target}:\n{ex}")
+        if here in self.docs:
+            self.switch_to(here)
+        self.st_problem.config(text=f"Renamed {total} place{'s' if total != 1 else ''}")
+
+    def explain_code(self):
+        t = self.text
+        la = lb = None
+        scope = "the whole file"
+        try:
+            la = int(t.index("sel.first").split(".")[0])
+            lb = int(t.index("sel.last").split(".")[0])
+            scope = f"lines {la}-{lb}" if la != lb else f"line {la}"
+        except tk.TclError:
+            pass
+        src = self.get_src()
+        rows = explain_source(src, la, lb)
+        if not rows:
+            self.st_problem.config(text="Nothing to explain yet. Fix the error first or select some code")
+            return
+        r = self.root
+        win = tk.Toplevel(r)
+        win.title("Explain this code")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        w, h = 760, 560
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + 70}+{r.winfo_rooty() + 40}")
+        fam = self.ui_font.actual("family")
+        tk.Label(win, text="Explain this code", bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"), anchor="w").pack(
+            fill="x", padx=22, pady=(16, 0))
+        tk.Label(win, text=f"A plain-language walk through {scope}. Click a line to jump to it.", bg=C["bg"],
+                 fg=C["dim"], font=self.ui_font, anchor="w").pack(fill="x", padx=22, pady=(0, 8))
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(side="bottom", fill="x", padx=22, pady=10)
+        sc = ttk.Scrollbar(win, orient="vertical", style="Dark.Vertical.TScrollbar")
+        sc.pack(side="right", fill="y", padx=(0, 6), pady=(0, 6))
+        box = tk.Text(win, wrap="word", font=(fam, 11), bg=C["panel"], fg=C["text"], bd=0, highlightthickness=0,
+                      padx=16, pady=12, spacing1=3, spacing3=3, cursor="arrow", selectbackground=C["sel"],
+                      yscrollcommand=sc.set)
+        sc.config(command=box.yview)
+        box.pack(fill="both", expand=True, padx=(22, 0), pady=(0, 6))
+        box.tag_configure("ln", foreground=C["gutter"], font=(fam, 10, "bold"))
+        box.tag_configure("hint", foreground=C["dim"])
+        lines = []
+        for i, (ln, depth, text) in enumerate(rows):
+            tag = f"x{i}"
+            box.insert("end", f"{ln:>4}  ", ("ln", tag))
+            box.insert("end", "\u2003" * depth + text + "\n", tag)
+            box.tag_bind(tag, "<Button-1>", lambda e, ln=ln: (self.goto_line(ln), self.text.focus_set()))
+            lines.append(f"Line {ln}: " + "  " * depth + text)
+        if len(rows) >= 400:
+            box.insert("end", "\nShowing the first 400 steps. Select less code to see the rest.\n", "hint")
+        box.config(state="disabled")
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append("\n".join(lines))
+        tk.Button(foot, text="Copy", command=copy, bd=0, relief="flat", padx=14, pady=6, bg=C["btn"], fg=C["text"],
+                  activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2",
+                  font=(fam, 10)).pack(side="left")
+        tk.Button(foot, text="Close", command=win.destroy, bd=0, relief="flat", padx=14, pady=6, bg=C["btn"],
+                  fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2",
+                  font=(fam, 10)).pack(side="right")
+        win.bind("<Escape>", lambda e: win.destroy())
+
+    def snip_end(self):
+        s = self._snip
+        if s:
+            for i in range(s["n"]):
+                for sfx in ("a", "b"):
+                    try:
+                        s["text"].mark_unset(f"snp{i}{sfx}")
+                    except tk.TclError:
+                        pass
+        self._snip = None
+
+    def snip_next(self):
+        s = self._snip
+        s["i"] += 1
+        if s["i"] >= s["n"]:
+            self.snip_end()
+            return False
+        t = s["text"]
+        a, b = t.index(f"snp{s['i']}a"), t.index(f"snp{s['i']}b")
+        t.tag_remove("sel", "1.0", "end")
+        if a != b:
+            t.tag_add("sel", a, b)
+        t.mark_set("insert", b)
+        t.see("insert")
+        return True
+
+    def insert_snippet_text(self, body, delete_chars=0):
+        t = self.text
+        self.snip_end()
+        start = t.index(f"insert-{delete_chars}c") if delete_chars else t.index("insert")
+        indent = re.match(r"[ \t]*", t.get(f"{start} linestart", f"{start} lineend")).group(0)
+        indent = indent[:int(start.split(".")[1])] if len(indent) > int(start.split(".")[1]) else indent
+        text, stops = parse_snippet(body, indent)
+        if delete_chars:
+            t.delete(start, "insert")
+        t.insert(start, text)
+        for i, (a, b) in enumerate(stops):
+            t.mark_set(f"snp{i}a", f"{start}+{a}c")
+            t.mark_gravity(f"snp{i}a", "left")
+            t.mark_set(f"snp{i}b", f"{start}+{b}c")
+            t.mark_gravity(f"snp{i}b", "right")
+        self._snip = {"n": len(stops), "i": -1, "text": t}
+        self.snip_next()
+
+    def snip_tab(self):
+        if self._snip:
+            return self.snip_next()
+        t = self.text
+        if t.tag_ranges("sel"):
+            return False
+        word = t.get("insert wordstart", "insert")
+        if word and word in self.snips and re.fullmatch(r"\w+", word):
+            before = t.get("insert linestart", f"insert-{len(word)}c")
+            if before.strip() == "" or before[-1:] in " \t(=[{,:":
+                self.insert_snippet_text(self.snips[word], len(word))
+                return True
+        return False
+
+    def insert_snippet_menu(self):
+        items = [(f"{k}   {self.snip_desc.get(k, '')}", "snippet", lambda k=k: self.insert_snippet_text(self.snips[k]))
+                 for k in sorted(self.snips)]
+        self.open_palette(items)
+
+    def open_settings(self):
+        if self._settings_win is not None:
+            try:
+                self._settings_win.lift()
+                return
+            except tk.TclError:
+                self._settings_win = None
+        r = self.root
+        win = tk.Toplevel(r)
+        self._settings_win = win
+        win.title("Settings")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        w, h = 480, 560
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2)}"
+                     f"+{r.winfo_rooty() + max(0, (r.winfo_height() - h) // 2)}")
+        fam = self.ui_font.actual("family")
+        tk.Label(win, text="Settings", bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"), anchor="w").pack(
+            fill="x", padx=24, pady=(18, 10))
+        tk.Label(win, text="Font", bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w").pack(fill="x", padx=24)
+        keys = ("mono", "code", "consol", "courier", "menlo", "hack", "fira", "iosevka", "typewriter")
+        fams = sorted({f for f in tkfont.families() if not f.startswith("@") and any(k in f.lower() for k in keys)}
+                      | {self.font.cget("family")}, key=str.lower)
+        sc = ttk.Scrollbar(win, orient="vertical", style="Dark.Vertical.TScrollbar")
+        lb = tk.Listbox(win, height=6, bg=C["panel"], fg=C["text"], selectbackground=C["sel"],
+                        selectforeground=C["sel_fg"], activestyle="none", bd=0, highlightthickness=0,
+                        font=self.ui_font, exportselection=False, yscrollcommand=sc.set)
+        sc.config(command=lb.yview)
+        box = tk.Frame(win, bg=C["bg"])
+        box.pack(fill="x", padx=24, pady=(2, 10))
+        sc.pack(in_=box, side="right", fill="y")
+        lb.pack(in_=box, side="left", fill="x", expand=True)
+        for f in fams:
+            lb.insert("end", f)
+        cur = self.font.cget("family")
+        if cur in fams:
+            lb.selection_set(fams.index(cur))
+            lb.see(fams.index(cur))
+
+        def pick(e=None):
+            s = lb.curselection()
+            if s:
+                self.font.configure(family=fams[s[0]])
+                self.settings["font_family"] = fams[s[0]]
+                save_settings(self.settings)
+                self.apply_font()
+                self.redraw_lnums()
+        lb.bind("<<ListboxSelect>>", pick)
+        tk.Label(win, text="Font size", bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w").pack(fill="x", padx=24)
+        size = tk.Scale(win, from_=8, to=32, orient="horizontal", bg=C["bg"], fg=C["text"], troughcolor=C["panel"],
+                        highlightthickness=0, bd=0, activebackground=C["accent"], font=self.ui_font)
+        size.set(int(self.font.cget("size")))
+        size.pack(fill="x", padx=24, pady=(0, 10))
+
+        def resized(v):
+            n = int(float(v))
+            if n != int(self.font.cget("size")):
+                self.font.configure(size=n)
+                self.sigfont.configure(size=n)
+                self.settings["font_size"] = n
+                save_settings(self.settings)
+                self.apply_font()
+                self.redraw_lnums()
+        size.config(command=resized)
+        checks = (("Word wrap", "wrap", False, self.apply_wrap),
+                  ("Close brackets and quotes automatically", "autoclose", True, None),
+                  ("Dim unused imports and variables", "lint", True, self.relint),
+                  ("Save files automatically every 20 seconds", "autosave_files", False, None))
+        for label, key, default, after in checks:
+            v = tk.BooleanVar(value=bool(self.settings.get(key, default)))
+
+            def changed(key=key, v=v, after=after):
+                self.settings[key] = bool(v.get())
+                save_settings(self.settings)
+                if key == "wrap":
+                    self.wrap_var.set(bool(v.get()))
+                if after:
+                    after()
+            tk.Checkbutton(win, text=label, variable=v, command=changed, bg=C["bg"], fg=C["text"],
+                           selectcolor=C["panel"], activebackground=C["bg"], activeforeground=C["text"], bd=0,
+                           highlightthickness=0, anchor="w", font=self.ui_font).pack(fill="x", padx=24, pady=2)
+        row = tk.Frame(win, bg=C["bg"])
+        row.pack(fill="x", padx=24, pady=(16, 0))
+        for txt, fn in (("Choose theme\u2026", self.choose_theme), ("Your snippets file", self.open_snippets_file)):
+            tk.Button(row, text=txt, command=fn, bd=0, relief="flat", padx=14, pady=6, bg=C["btn"], fg=C["text"],
+                      activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2",
+                      font=(fam, 10)).pack(side="left", padx=(0, 8))
+
+        def close(e=None):
+            self._settings_win = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+        tk.Button(win, text="Done", command=close, bd=0, relief="flat", padx=18, pady=7, bg=C["run"], fg="#fff",
+                  activebackground=C["run_hi"], activeforeground="#fff", cursor="hand2",
+                  font=(fam, 10, "bold")).pack(side="bottom", anchor="e", padx=24, pady=16)
+        win.bind("<Escape>", close)
+        win.protocol("WM_DELETE_WINDOW", close)
+
+    def apply_wrap(self):
+        on = bool(self.settings.get("wrap"))
+        for d in self.docs:
+            d.text.config(wrap="word" if on else "none")
+        self.redraw_lnums()
+
+    def relint(self):
+        self.mark_unused()
+
+    def open_snippets_file(self):
+        p = os.path.join(os.path.dirname(settings_path()), "snippets.json")
+        if not os.path.exists(p):
+            try:
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write('{\n  "hello": {"body": "print(\\"Hello, ${1:world}!\\")", "desc": "my first snippet"}\n}\n')
+            except OSError as ex:
+                messagebox.showerror(APP, f"Could not create the file:\n{ex}")
+                return
+        self.open_path(p, remember=False)
+        self.st_problem.config(text="Save the file, then restart PyIDE to load new snippets")
+
+    def autosave_files(self):
+        if not self.settings.get("autosave_files"):
+            return
+        for d in self.docs:
+            if d.dirty and d.path:
+                try:
+                    with open(d.path, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(d.text.get("1.0", "end-1c") + "\n")
+                    d.dirty = False
+                except OSError:
+                    continue
+        self.update_title()
+        self.refresh_tabs()
+
+    def tool_btn(self, parent, text, fn, side="left"):
+        b = tk.Label(parent, text=text, bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=8, cursor="hand2")
+        b.pack(side=side)
+        b.bind("<Button-1>", lambda e: fn())
+        b.bind("<Enter>", lambda e: b.config(fg=C["text"]))
+        b.bind("<Leave>", lambda e: b.config(fg=C["dim"]))
+        return b
+
+    def tool_list(self, parent, height=0):
+        sc = ttk.Scrollbar(parent, orient="vertical", style="Dark.Vertical.TScrollbar")
+        lb = tk.Listbox(parent, bg=C["term"], fg=C["outfg"], selectbackground=C["sel"], selectforeground=C["sel_fg"],
+                        activestyle="none", bd=0, highlightthickness=0, font=self.ui_font, exportselection=False,
+                        yscrollcommand=sc.set, height=height or 10)
+        sc.config(command=lb.yview)
+        return lb, sc
+
+    def tool_text(self, parent, height=10):
+        sc = ttk.Scrollbar(parent, orient="vertical", style="Dark.Vertical.TScrollbar")
+        t = tk.Text(parent, height=height, wrap="none", state="disabled", font=self.font, bg=C["term"], fg=C["outfg"],
+                    bd=0, highlightthickness=0, padx=10, pady=6, cursor="arrow", yscrollcommand=sc.set,
+                    selectbackground=C["sel"])
+        sc.config(command=t.yview)
+        t.tag_configure("good", foreground=C["o_good"])
+        t.tag_configure("bad", foreground=C["o_bad"])
+        t.tag_configure("meta", foreground=C["o_meta"])
+        t.tag_configure("link", underline=True, foreground=C["o_link"])
+        t.tag_configure("add", foreground=C["o_good"])
+        t.tag_configure("del", foreground=C["o_bad"])
+        t.tag_configure("hunk", foreground=C["cyan"])
+        return t, sc
+
+    def put_text(self, t, s, tag=None):
+        t.config(state="normal")
+        t.insert("end", s, tag) if tag else t.insert("end", s)
+        t.config(state="disabled")
+
+    def clear_text(self, t):
+        t.config(state="normal")
+        t.delete("1.0", "end")
+        t.config(state="disabled")
+
+    def build_tool_panes(self, right):
+        self.tools = {}
+        for name, builder in (("outline", self.build_outline), ("tests", self.build_tests), ("git", self.build_git)):
+            f = tk.Frame(right, bg=C["term"])
+            builder(f)
+            self.tools[name] = f
+
+    def show_pane(self, which):
+        if which not in ("out", "con", "outline", "tests", "git"):
+            return
+        if which == self.pane:
+            if which == "con":
+                self.con_entry.focus_set()
+            return
+        old = self.pane
+        if old == "out":
+            self.inp.pack_forget()
+            self.ovs.pack_forget()
+            self.out.pack_forget()
+        elif old == "con":
+            self.con_frame.pack_forget()
+        elif old in self.tools:
+            self.tools[old].pack_forget()
+        self.pane = which
+        if which == "out":
+            self.inp.pack(side="bottom", fill="x")
+            self.ovs.pack(side="right", fill="y")
+            self.out.pack(side="left", fill="both", expand=True)
+        elif which == "con":
+            self.con_frame.pack(side="top", fill="both", expand=True)
+            self.con_start()
+            self.con_entry.focus_set()
+        else:
+            self.tools[which].pack(side="top", fill="both", expand=True)
+            if which == "outline":
+                self.outline_refresh(True)
+            elif which == "git":
+                self.git_refresh()
+        for k, lab in self.tabs.items():
+            lab.config(fg=C["text"] if k == which else C["dim"])
+
+    def build_outline(self, f):
+        row = tk.Frame(f, bg=C["chrome"], padx=6, pady=3)
+        row.pack(fill="x")
+        self.ol_mode = "outline"
+        self.ol_b1 = self.tool_btn(row, "Outline", lambda: self.outline_mode("outline"))
+        self.ol_b2 = self.tool_btn(row, "TODO list", lambda: self.outline_mode("todo"))
+        self.ol_lbl = tk.Label(row, text="", bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=8)
+        self.ol_lbl.pack(side="right")
+        self.tool_btn(row, "\u27F3", lambda: self.outline_refresh(True), side="right")
+        lb, sc = self.tool_list(f)
+        sc.pack(side="right", fill="y")
+        lb.pack(side="left", fill="both", expand=True)
+        lb.bind("<ButtonRelease-1>", self.on_outline_click)
+        self.ol_lb = lb
+        self.ol_rows = []
+        self.outline_mode("outline", refresh=False)
+
+    def outline_mode(self, mode, refresh=True):
+        self.ol_mode = mode
+        self.ol_b1.config(fg=C["text"] if mode == "outline" else C["dim"])
+        self.ol_b2.config(fg=C["text"] if mode == "todo" else C["dim"])
+        if refresh:
+            self.outline_refresh(True)
+
+    def outline_refresh(self, force=False):
+        if self.pane != "outline":
+            return
+        if self.ol_mode == "todo" and not force:
+            return
+        lb = self.ol_lb
+        lb.delete(0, "end")
+        self.ol_rows = []
+        if self.ol_mode == "outline":
+            icons = {"class": "\u25C6", "def": "\u0192", "method": "\u2022", "const": "#"}
+            for depth, kind, name, line in outline_source(self.get_src()):
+                lb.insert("end", "    " * depth + f"{icons.get(kind, '')} {name}")
+                self.ol_rows.append((None, line))
+            self.ol_lbl.config(text=f"{len(self.ol_rows)} in this file")
+        else:
+            if self.project:
+                items = [(os.path.join(self.project, rel), rel, ln, tag, text)
+                         for rel, ln, tag, text in todo_project(self.project)]
+            else:
+                items = [(None, self.doc_name(self.doc), ln, tag, text) for ln, tag, text in todo_scan(self.get_src())]
+            for path, rel, ln, tag, text in items:
+                lb.insert("end", f"{tag:<6} {text or '(no text)'}    {rel}:{ln}")
+                self.ol_rows.append((path, ln))
+            self.ol_lbl.config(text=f"{len(items)} found" if items else "nothing to do")
+
+    def on_outline_click(self, e):
+        i = self.ol_lb.nearest(e.y)
+        if not (0 <= i < len(self.ol_rows)):
+            return
+        path, line = self.ol_rows[i]
+        if path and os.path.normcase(os.path.abspath(path)) != os.path.normcase(self.path or ""):
+            self.open_path(path)
+        self.goto_line(line)
+
+    def build_tests(self, f):
+        row = tk.Frame(f, bg=C["chrome"], padx=6, pady=3)
+        row.pack(fill="x")
+        self.tool_btn(row, "\u25B6 Run all", lambda: self.run_tests(False))
+        self.tool_btn(row, "Run this file", lambda: self.run_tests(True))
+        self.tool_btn(row, "Stop", self.tests_stop)
+        self.tst_lbl = tk.Label(row, text="", bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=8)
+        self.tst_lbl.pack(side="right")
+        top = tk.Frame(f, bg=C["term"])
+        top.pack(side="top", fill="x")
+        lb, sc = self.tool_list(top, 8)
+        sc.pack(side="right", fill="y")
+        lb.pack(side="left", fill="both", expand=True)
+        lb.bind("<ButtonRelease-1>", self.on_test_click)
+        self.tst_lb = lb
+        self.tst_rows = []
+        t, tsc = self.tool_text(f, 10)
+        tsc.pack(side="right", fill="y")
+        t.pack(side="left", fill="both", expand=True)
+        t.tag_bind("link", "<Button-1>", self.on_test_link)
+        t.tag_bind("link", "<Enter>", lambda e: t.config(cursor="hand2"))
+        t.tag_bind("link", "<Leave>", lambda e: t.config(cursor="arrow"))
+        self.tst_txt = t
+
+    def tests_root(self):
+        if self.project:
+            return self.project
+        if self.path:
+            return os.path.dirname(self.path)
+        return None
+
+    def run_tests(self, file_only=False):
+        root = self.tests_root()
+        if not root:
+            messagebox.showinfo(APP, "Open a folder (Ctrl+Shift+O) or save your file first, so PyIDE knows where the tests are.")
+            return
+        if self.tst_busy:
+            return
+        target = None
+        if file_only:
+            if not self.path:
+                messagebox.showinfo(APP, "Save this file first.")
+                return
+            if self.dirty and not self.save():
+                return
+            target = self.path
+            try:
+                target = os.path.relpath(self.path, root)
+            except ValueError:
+                pass
+        elif self.dirty and self.path and not self.save():
+            return
+        if self._det.is_alive():
+            self._det.join()
+        py = self.run_python()
+        if not py:
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            return
+        self.show_pane("tests")
+        self.tst_busy = True
+        self.tst_cwd = root
+        self.tst_lb.delete(0, "end")
+        self.tst_rows = []
+        self.clear_text(self.tst_txt)
+        self.tst_lbl.config(text="Running\u2026", fg=C["amber"])
+        env = self.child_env()
+        threading.Thread(target=self.tests_job, args=(py, root, wants_pytest(root), target, env), daemon=True).start()
+
+    def tests_job(self, py, root, use_pytest, target, env):
+        def go(pt):
+            try:
+                p = subprocess.Popen(build_test_cmd(py, pt, target), cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=_NOWIN)
+            except OSError as ex:
+                return None, f"Could not start Python: {ex}\n"
+            self.tst_proc = p
+            try:
+                out, _e = p.communicate(timeout=300)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, _e = p.communicate()
+                out += b"\n[Stopped after 5 minutes]\n"
+            return p.returncode, out.decode("utf-8", "replace")
+        code, out = go(use_pytest)
+        note = ""
+        if use_pytest and "No module named pytest" in out:
+            note = "(pytest is not installed for this Python, so the built-in unittest was used)\n"
+            code, out = go(False)
+        self.tst_proc = None
+        self.q.put((0, "x_tests", (code, note + out)))
+
+    def tests_stop(self):
+        p = self.tst_proc
+        if p is not None and p.poll() is None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+    def tests_done(self, code, out):
+        self.tst_busy = False
+        res = parse_test_output(out)
+        lb = self.tst_lb
+        lb.delete(0, "end")
+        self.tst_rows = res
+        marks = {"pass": ("\u2713", "o_good"), "fail": ("\u2717", "o_bad"), "error": ("!", "o_bad"), "skip": ("\u2013", "o_meta")}
+        for i, (name, st) in enumerate(res):
+            sym, key = marks[st]
+            lb.insert("end", f"  {sym}  {name}")
+            lb.itemconfig(i, fg=C[key])
+        c = test_counts(res)
+        if code is None:
+            self.tst_lbl.config(text="could not start", fg=C["o_bad"])
+        elif not res:
+            self.tst_lbl.config(text="no tests found" if code == 0 or code == 5 else "see output", fg=C["o_bad"] if code not in (0, 5) else C["dim"])
+        elif c["fail"] or c["error"]:
+            self.tst_lbl.config(text=f"{c['pass']} passed, {c['fail'] + c['error']} failed", fg=C["o_bad"])
+        else:
+            self.tst_lbl.config(text=f"all {c['pass']} passed" + (f", {c['skip']} skipped" if c["skip"] else ""), fg=C["o_good"])
+        t = self.tst_txt
+        self.clear_text(t)
+        t.config(state="normal")
+        for line in out.splitlines():
+            link = re.search(r'File "(.+?)", line (\d+)', line) or re.match(r"^(\S+\.py):(\d+):", line)
+            tag = "link" if link else ("bad" if re.match(r"^(FAIL|ERROR|FAILED)\b", line) else
+                                       "good" if re.match(r"^OK\b", line) else None)
+            t.insert("end", line + "\n", tag) if tag else t.insert("end", line + "\n")
+        t.config(state="disabled")
+        t.see("1.0")
+
+    def on_test_click(self, e):
+        i = self.tst_lb.nearest(e.y)
+        if not (0 <= i < len(self.tst_rows)):
+            return
+        name = self.tst_rows[i][0]
+        short = name.split("::")[-1] if "::" in name else name.split(" ")[0]
+        t = self.tst_txt
+        for pat in (f"FAIL: {short}", f"ERROR: {short}", f" {short} _", short):
+            idx = t.search(pat, "1.0")
+            if idx:
+                t.see(idx)
+                break
+
+    def on_test_link(self, e):
+        t = self.tst_txt
+        idx = t.index(f"@{e.x},{e.y}")
+        line = t.get(f"{idx} linestart", f"{idx} lineend")
+        m = re.search(r'File "(.+?)", line (\d+)', line) or re.match(r"^(\S+\.py):(\d+):", line)
+        if not m:
+            return
+        p = m.group(1)
+        if not os.path.isabs(p):
+            p = os.path.join(self.tst_cwd or "", p)
+        if os.path.isfile(p):
+            self.open_path(p)
+            self.goto_line(int(m.group(2)))
+
+    def git_dir(self):
+        if self.project:
+            return self.project
+        return os.path.dirname(self.path) if self.path else None
+
+    def git_repo_for(self, path):
+        d = path if os.path.isdir(path) else os.path.dirname(path)
+        if d not in self._git_repos:
+            self._git_repos[d] = git_find(d)
+        return self._git_repos[d]
+
+    def build_git(self, f):
+        row = tk.Frame(f, bg=C["chrome"], padx=6, pady=3)
+        row.pack(fill="x")
+        self.git_lbl = tk.Label(row, text="", bg=C["chrome"], fg=C["text"], font=self.ui_font, padx=6, anchor="w")
+        self.git_lbl.pack(side="left")
+        self.tool_btn(row, "Push", self.git_push, side="right")
+        self.tool_btn(row, "Pull", self.git_pull, side="right")
+        self.tool_btn(row, "\u27F3", self.git_refresh, side="right")
+        self.git_init_btn = tk.Label(row, text="Create repository", bg=C["chrome"], fg=C["accent"], font=self.ui_font,
+                                     padx=8, cursor="hand2")
+        self.git_init_btn.bind("<Button-1>", lambda e: self.git_init())
+        top = tk.Frame(f, bg=C["term"])
+        top.pack(side="top", fill="x")
+        lb, sc = self.tool_list(top, 7)
+        sc.pack(side="right", fill="y")
+        lb.pack(side="left", fill="both", expand=True)
+        lb.bind("<ButtonRelease-1>", self.on_git_click)
+        lb.bind("<Double-Button-1>", self.on_git_double)
+        self.git_lb = lb
+        self.git_rows = []
+        r2 = tk.Frame(f, bg=C["chrome"], padx=6, pady=3)
+        r2.pack(side="top", fill="x")
+        self.tool_btn(r2, "Stage / unstage", self.git_toggle_selected)
+        self.tool_btn(r2, "Open file", self.git_open_selected)
+        self.tool_btn(r2, "Stage all", lambda: self.git_op([["add", "-A"]], "stage"))
+        r3 = tk.Frame(f, bg=C["chrome"], padx=8, pady=5)
+        r3.pack(side="bottom", fill="x")
+        self.git_entry = tk.Entry(r3, bg=C["bg"], fg=C["outfg"], insertbackground=C["caret_col"], relief="flat",
+                                  highlightthickness=1, highlightbackground=C["btn_act"], highlightcolor=C["accent"],
+                                  font=self.font)
+        self.git_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self.git_entry.bind("<Return>", lambda e: self.git_commit())
+        cb = tk.Button(r3, text="Commit", command=self.git_commit, bd=0, relief="flat", padx=12, pady=3,
+                       bg=C["run"], fg="#fff", activebackground=C["run_hi"], activeforeground="#fff", cursor="hand2",
+                       font=self.ui_font)
+        cb.pack(side="left", padx=(8, 0))
+        t, tsc = self.tool_text(f, 8)
+        tsc.pack(side="right", fill="y")
+        t.pack(side="left", fill="both", expand=True)
+        self.git_txt = t
+
+    def git_say(self, text, tag="meta"):
+        self.clear_text(self.git_txt)
+        self.put_text(self.git_txt, text.rstrip("\n") + "\n", tag)
+
+    def git_refresh(self):
+        self._git_repos = {}
+        self.git_base = {}
+        self.git_init_btn.pack_forget()
+        base = self.git_dir()
+        if not git_available():
+            self.git_lbl.config(text="Git is not installed")
+            self.git_say("Install Git from git-scm.com, then restart PyIDE.")
+            return
+        if not base:
+            self.git_lbl.config(text="No folder open")
+            self.git_say("Open a folder (Ctrl+Shift+O) to use Git.")
+            return
+        repo = git_find(base)
+        self.git_repo = repo
+        if not repo:
+            self.git_lbl.config(text="Not a git repository")
+            self.git_lb.delete(0, "end")
+            self.git_rows = []
+            self.git_init_btn.pack(side="left")
+            self.git_say("This folder is not tracked by Git yet.\nPress \"Create repository\" to start.")
+            return
+        self.git_lbl.config(text="\u2026")
+
+        def job():
+            code, out = run_git(repo, ["status", "--porcelain", "-b"])
+            self.q.put((0, "x_gitstatus", (repo, code, out)))
+        threading.Thread(target=job, daemon=True).start()
+
+    def git_status_done(self, repo, code, out):
+        if repo != self.git_repo:
+            return
+        if code != 0:
+            self.git_lbl.config(text="Git problem")
+            self.git_say(out, "bad")
+            return
+        branch, rows = parse_git_status(out)
+        self.git_lbl.config(text="\u2387 " + branch if branch else "git")
+        self.git_rows = rows
+        lb = self.git_lb
+        lb.delete(0, "end")
+        for x, y, path in rows:
+            staged = x not in " ?"
+            lb.insert("end", f" {'\u25CF' if staged else '\u25CB'}  {git_word(x, y):<9} {path}")
+        if not rows:
+            self.git_say("Nothing to commit. Your files match the last commit.", "good")
+        self.git_marks_update()
+        self.redraw_lnums()
+
+    def git_selected(self):
+        sel = self.git_lb.curselection()
+        if sel and sel[0] < len(self.git_rows):
+            return self.git_rows[sel[0]]
+        return None
+
+    def on_git_click(self, e):
+        i = self.git_lb.nearest(e.y)
+        if not (0 <= i < len(self.git_rows)):
+            return
+        x, y, path = self.git_rows[i]
+        repo = self.git_repo
+
+        def job():
+            if x == "?" and y == "?":
+                try:
+                    with open(os.path.join(repo, path), encoding="utf-8", errors="replace") as fh:
+                        out = "".join("+" + ln for ln in fh.readlines()[:400])
+                except OSError as ex:
+                    out = str(ex)
+                code = 0
+            else:
+                code, out = run_git(repo, ["diff", "HEAD", "--", path])
+                if code != 0:
+                    code, out = run_git(repo, ["diff", "--", path])
+            self.q.put((0, "x_gitdiff", (path, out or "(no text changes)")))
+        threading.Thread(target=job, daemon=True).start()
+
+    def on_git_double(self, e):
+        self.git_toggle_selected()
+
+    def git_diff_done(self, path, out):
+        t = self.git_txt
+        self.clear_text(t)
+        t.config(state="normal")
+        for line in out.splitlines():
+            tag = ("add" if line.startswith("+") and not line.startswith("+++") else
+                   "del" if line.startswith("-") and not line.startswith("---") else
+                   "hunk" if line.startswith("@@") else
+                   "meta" if line.startswith(("diff ", "index ", "+++", "---")) else None)
+            t.insert("end", line + "\n", tag) if tag else t.insert("end", line + "\n")
+        t.config(state="disabled")
+        t.see("1.0")
+
+    def git_toggle_selected(self):
+        r = self.git_selected()
+        if not r:
+            return
+        x, y, path = r
+        if x not in " ?":
+            self.git_op([["reset", "-q", "HEAD", "--", path]], "unstage")
+        else:
+            self.git_op([["add", "--", path]], "stage")
+
+    def git_open_selected(self):
+        r = self.git_selected()
+        if r and self.git_repo:
+            p = os.path.join(self.git_repo, r[2])
+            if os.path.isfile(p):
+                self.open_path(p)
+
+    def git_op(self, cmds, label, timeout=30):
+        repo = self.git_repo
+        if not repo:
+            return
+
+        def job():
+            out_all, code = "", 0
+            for args in cmds:
+                code, out = run_git(repo, args, timeout)
+                out_all += out
+                if code != 0:
+                    break
+            self.q.put((0, "x_gitop", (label, code, out_all)))
+        threading.Thread(target=job, daemon=True).start()
+
+    def git_op_done(self, label, code, out):
+        if label == "commit" and code == 0:
+            self.git_entry.delete(0, "end")
+        if code != 0 or label in ("commit", "pull", "push", "init"):
+            self.git_say(out or ("Done." if code == 0 else "Git reported a problem."), "bad" if code else "good")
+        if label == "init":
+            self._git_repos = {}
+        self.git_refresh()
+        if code != 0 or label in ("commit", "pull", "push", "init"):
+            self.root.after(400, lambda: self.git_say(out or "Done.", "bad" if code else "good"))
+
+    def git_commit(self):
+        if not self.git_repo:
+            return
+        msg = self.git_entry.get().strip()
+        if not msg:
+            self.root.bell()
+            self.git_say("Write a short message about what you changed, then press Commit.")
+            return
+        if not self.git_rows:
+            self.git_say("There is nothing to commit.")
+            return
+        for d in self.docs:
+            if d.dirty and d.path and self.git_repo and os.path.abspath(d.path).startswith(os.path.abspath(self.git_repo)):
+                if not messagebox.askyesno(APP, "Some files have unsaved changes that will not be in this commit.\nCommit anyway?"):
+                    return
+                break
+        cmds = []
+        if not any(x not in " ?" for x, _y, _p in self.git_rows):
+            if not messagebox.askyesno(APP, "Nothing is staged yet.\nStage all changes and commit them?"):
+                return
+            cmds.append(["add", "-A"])
+        cmds.append(["commit", "-m", msg])
+        self.git_op(cmds, "commit")
+
+    def git_pull(self):
+        if self.git_repo and messagebox.askokcancel(APP, "Download new changes from the remote repository?\n(only a safe fast-forward is done)"):
+            self.git_say("Pulling\u2026")
+            self.git_op([["pull", "--ff-only"]], "pull", 120)
+
+    def git_push(self):
+        if self.git_repo and messagebox.askokcancel(APP, "Upload your commits to the remote repository?"):
+            self.git_say("Pushing\u2026")
+            self.git_op([["push"]], "push", 120)
+
+    def git_init(self):
+        base = self.git_dir()
+        if base and messagebox.askokcancel(APP, f"Start tracking this folder with Git?\n\n{base}"):
+            self.git_repo = base
+            self.git_op([["init", "-q"]], "init")
+
+    def git_marks_update(self):
+        self.git_marks = None
+        path = self.path
+        if not path or not os.path.isfile(path) or not git_available():
+            return
+        repo = self.git_repo_for(path)
+        if not repo:
+            return
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in self.git_base:
+            self.git_base[key] = None
+            rel = os.path.relpath(path, repo).replace(os.sep, "/")
+
+            def job():
+                code, out = run_git(repo, ["show", f"HEAD:{rel}"])
+                self.q.put((0, "x_gitbase", (key, out if code == 0 else None)))
+            threading.Thread(target=job, daemon=True).start()
+            return
+        base = self.git_base[key]
+        if base is not None:
+            self.git_marks = diff_line_marks(base, self.get_src())
+
+    def x_event(self, kind, payload):
+        if kind == "x_tests":
+            self.tests_done(*payload)
+        elif kind == "x_gitstatus":
+            self.git_status_done(*payload)
+        elif kind == "x_gitdiff":
+            self.git_diff_done(*payload)
+        elif kind == "x_gitop":
+            self.git_op_done(*payload)
+        elif kind == "x_gitbase":
+            self.git_base[payload[0]] = payload[1]
+            self.git_marks_update()
+            self.redraw_lnums()
+
+    def build_split(self):
+        f = tk.Frame(self.body, bg=C["bg"])
+        head = tk.Frame(f, bg=C["chrome"])
+        head.pack(side="top", fill="x")
+        self.split_lbl = tk.Label(head, text="", bg=C["chrome"], fg=C["text"], font=self.ui_font, padx=10, pady=5, anchor="w")
+        self.split_lbl.pack(side="left")
+        self.tool_btn(head, "\u2715", self.split_close, side="right")
+        self.tool_btn(head, "Swap", self.split_swap, side="right")
+        tk.Frame(f, width=1, bg=C["line"]).pack(side="left", fill="y")
+        self.split_vs = ttk.Scrollbar(f, orient="vertical", style="Dark.Vertical.TScrollbar")
+        self.split_vs.pack(side="right", fill="y")
+        self.split_body = tk.Frame(f, bg=C["bg"])
+        self.split_body.pack(side="left", fill="both", expand=True)
+        self.split_frame = f
+
+    def split_choose(self):
+        if self.split_doc is not None:
+            self.split_close()
+            return
+        others = [d for d in self.docs if d is not self.doc]
+        if not others:
+            messagebox.showinfo(APP, "Open a second file first (Ctrl+O), then split the view to see both.")
+            return
+        if len(others) == 1:
+            self.split_open(others[0])
+            return
+        self.open_palette([(self.doc_name(d), d.path or "", lambda d=d: self.split_open(d)) for d in others])
+
+    def split_open(self, d):
+        if d is self.doc or d not in self.docs or d.text is None:
+            return
+        self.split_close()
+        t = d.text
+        self.split_old_ysc = t.cget("yscrollcommand")
+        t.pack_forget()
+        self.split_vs.config(command=t.yview)
+        t.config(yscrollcommand=self.split_vs.set, state="disabled")
+        t.pack(in_=self.split_body, side="left", fill="both", expand=True)
+        self.split_frame.config(width=max(260, self.body.winfo_width() // 2))
+        self.split_frame.pack_propagate(False)
+        self.split_frame.pack(side="right", fill="y", after=self.mm if self.mm_on else self.vs)
+        self.split_lbl.config(text=self.doc_name(d) + "   (read only)")
+        self.split_doc = d
+        self.split_vs.set(*t.yview())
+
+    def split_close(self):
+        d = self.split_doc
+        if d is None:
+            return
+        self.split_doc = None
+        self.split_frame.pack_forget()
+        try:
+            t = d.text
+            t.pack_forget()
+            t.config(state="normal", yscrollcommand=self.split_old_ysc)
+        except tk.TclError:
+            pass
+
+    def split_swap(self):
+        d, cur = self.split_doc, self.doc
+        if d is None:
+            return
+        self.split_close()
+        self.switch_to(d)
+        self.split_open(cur)
+
+    def split_check(self):
+        d = self.split_doc
+        if d is not None and (d not in self.docs or d is self.doc):
+            self.split_close()
+
+    def build_minimap(self):
+        c = tk.Canvas(self.body, width=76, bg=C["bg"], highlightthickness=0, bd=0, cursor="hand2")
+        self.mm = c
+        c.bind("<Button-1>", self.mm_click)
+        c.bind("<B1-Motion>", self.mm_click)
+        c.bind("<Configure>", lambda e: self.mm_schedule())
+        self.mm_on = bool(self.settings.get("minimap", True))
+        if self.mm_on:
+            c.pack(side="right", fill="y")
+
+    def mm_toggle(self):
+        self.mm_on = not self.mm_on
+        self.settings["minimap"] = self.mm_on
+        save_settings(self.settings)
+        if self.mm_on:
+            self.mm.pack(side="right", fill="y", after=self.vs)
+            self.mm_schedule()
+        else:
+            self.mm.pack_forget()
+
+    def mm_schedule(self):
+        if self._mm_job is None and self.mm_on:
+            self._mm_job = self.root.after(200, self.mm_draw)
+
+    def mm_draw(self):
+        self._mm_job = None
+        c = getattr(self, "mm", None)
+        if c is None or not getattr(self, "mm_on", False):
+            return
+        c.delete("all")
+        H, W = c.winfo_height(), c.winfo_width()
+        if H < 20 or W < 20:
+            return
+        lines = self.get_src().split("\n")
+        n = len(lines)
+        self._mm_n = n
+        sc = max(0.4, min(3.0, (H - 4) / max(n, 1)))
+        self._mm_scale = sc
+        step = max(1, int(1 / sc))
+        errs = {d["line"] for d in self.all_diags()}
+        width = max(1, int(sc * 0.85))
+        for i in range(0, n, step):
+            ln = lines[i]
+            s = ln.strip()
+            if not s:
+                continue
+            x0 = 4 + min(len(ln) - len(ln.lstrip()), 24)
+            x1 = min(W - 4, x0 + min(len(s), 60))
+            y = 2 + i * sc
+            col = C["red2"] if (i + 1) in errs else C["dim"]
+            c.create_line(x0, y, x1, y, fill=col, width=width)
+        self.mm_view()
+
+    def mm_view(self):
+        c = getattr(self, "mm", None)
+        if c is None or not getattr(self, "mm_on", False):
+            return
+        c.delete("view")
+        total = self._mm_n * self._mm_scale
+        try:
+            a, b = self.text.yview()
+        except tk.TclError:
+            return
+        y0 = 2 + a * total
+        y1 = max(2 + b * total, y0 + 8)
+        c.create_rectangle(1, y0, max(c.winfo_width() - 2, 10), y1, outline=C["accent"], tags="view")
+
+    def mm_click(self, e):
+        total = max(self._mm_n * self._mm_scale, 1)
+        a, b = self.text.yview()
+        self.text.yview_moveto(max(0.0, min(1.0, (e.y - 2) / total - (b - a) / 2)))
+
+    def record_run(self, code, secs):
+        self.history.append({"name": self.script_name, "path": self.run_doc.path if self.run_doc in self.docs else None,
+                             "code": code, "secs": secs, "at": time.strftime("%H:%M:%S")})
+        del self.history[:-50]
+
+    def open_history(self):
+        if not self.history:
+            messagebox.showinfo(APP, "Nothing has been run yet.")
+            return
+        items = []
+        for r in reversed(self.history):
+            state = "ok" if r["code"] == 0 else f"exit {r['code']}"
+            items.append((f"{r['at']}   {r['name']}   {state}   {r['secs']:.2f}s", "run again", lambda r=r: self.rerun(r)))
+        self.open_palette(items)
+
+    def rerun(self, r):
+        if r["path"] and os.path.isfile(r["path"]):
+            self.open_path(r["path"])
+        self.run()
+
     def open_symbols(self):
         items = [("    " * (ind // 4) + f"{kind} {name}", f"line {line}", lambda ln=line: self.goto_line(ln))
                  for kind, name, line, ind in symbols(self.get_src())]
@@ -4629,7 +7997,7 @@ class IDE:
         rid = self.rid
         self.out_write("cmd", f"$ python -m pip install {pkg}\n")
         try:
-            p = subprocess.Popen([self.py, "-m", "pip", "install", pkg], env=self.child_env(),
+            p = subprocess.Popen([self.run_python(), "-m", "pip", "install", pkg], env=self.child_env(),
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError as ex:
@@ -4660,12 +8028,18 @@ class IDE:
         self.run_btn.config(state="disabled" if running else "normal")
         self.stop_btn.config(state="normal" if running else "disabled")
         self.step_btn.config(state="disabled" if (running or self._tracing) else "normal")
+        if self.dbg_btn is not None:
+            self.dbg_btn.config(state="disabled" if (running and not self.dbg_paused) or self._tracing else "normal")
 
-    def run(self):
+    def run(self, debug=False):
+        if self.dbg_paused:
+            return self.dbg_cmd("continue")
         if self.proc is not None and self.proc.poll() is None:
             return
         if self._tracing:
             return
+        if self.pane != "out":
+            self.show_pane("out")
         self.exit_step()
         args = self.run_args()
         if args is None:
@@ -4696,13 +8070,24 @@ class IDE:
         rid = self.rid
         env = self.child_env()
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self.out_write("cmd", f"$ python {name}{' ' + self.doc.args.strip() if self.doc.args.strip() else ''}\n")
+        py = self.run_python()
+        extra = ' ' + self.doc.args.strip() if self.doc.args.strip() else ''
         try:
-            self.proc = subprocess.Popen([self.py, "-u", name] + args, cwd=folder, env=env, creationflags=flags,
+            if debug:
+                self.out_write("cmd", f"$ debug {name}{extra}\n")
+                runner, port = self.dbg_prepare(rid)
+                cmd = [py, "-u", runner, port, name] + args
+                self.dbg_on = True
+                self.show_debug_panel()
+            else:
+                self.out_write("cmd", f"$ python {name}{extra}\n")
+                cmd = [py, "-u", name] + args
+            self.proc = subprocess.Popen(cmd, cwd=folder, env=env, creationflags=flags,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as ex:
             self.out_write("err", f"Could not start Python: {ex}\n")
             self.proc = None
+            self.dbg_end()
             return
         self.t0 = time.time()
         p = self.proc
@@ -4761,9 +8146,20 @@ class IDE:
             while n < 300:
                 rid, kind, payload = self.q.get_nowait()
                 n += 1
+                if kind.startswith("con_"):
+                    self.con_event(rid, kind, payload)
+                    continue
+                if kind.startswith("pkg_"):
+                    self.side_event(kind, payload)
+                    continue
+                if kind.startswith("x_"):
+                    self.x_event(kind, payload)
+                    continue
                 if rid != self.rid:
                     continue
-                if kind == "trace":
+                if kind == "dbg":
+                    self.dbg_event(payload)
+                elif kind == "trace":
                     self.got_trace(payload)
                 elif kind == "pipdone":
                     self.pip_done(*payload)
@@ -4796,6 +8192,7 @@ class IDE:
         if self._ar >= 660:
             self._ar = 0
             self.autosave()
+            self.autosave_files()
         self.root.after(30, self.poll)
 
     def clean_err(self, s):
@@ -4805,7 +8202,9 @@ class IDE:
         return s
 
     def finish(self, code):
+        self.dbg_end()
         secs = time.time() - self.t0
+        self.record_run(code, secs)
         o = self.out
         if o.get("end-2c", "end-1c") not in ("\n", ""):
             self.out_write("out", "\n")
@@ -4890,6 +8289,8 @@ class IDE:
         self.save_session()
         clear_recovery()
         self.stop()
+        self.con_stop()
+        self.tests_stop()
         if self.tmpdir:
             shutil.rmtree(self.tmpdir, ignore_errors=True)
         self.root.destroy()
