@@ -2,7 +2,7 @@
 ; Compiling by hand uses the version below. the GitHub workflow passes its own:
 ;   iscc /DAppVersion=1.0.0 installer\pyide.iss
 #ifndef AppVersion
-  #define AppVersion "1.5.0"
+  #define AppVersion "1.5.1"
 #endif
 ; The Python that the installer offers to download when none is found on the computer.
 #ifndef PyVersion
@@ -49,6 +49,7 @@ Name: "{autodesktop}\PyIDE"; Filename: "{app}\PyIDE.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\PyIDE.exe"; Description: "Launch PyIDE"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PyIDE.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [Code]
 const

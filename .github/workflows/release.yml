@@ -1,4 +1,4 @@
-name: Build Windows installer
+name: Build installers (Windows, macOS, Linux)
 
 on:
   push:
@@ -67,9 +67,98 @@ jobs:
           name: PyIDE-Setup
           path: installer/Output/*
 
-      - name: Attach the installer to the GitHub Release
-        if: github.ref_type == 'tag'
+  macos-dmg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        id: ver
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then v="${{ github.ref_name }}"; v="${v#v}"; else v="0.0.0-dev"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      - name: Build PyIDE.app
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python -c "import tkinter; print('tk', tkinter.TkVersion)"
+          python tools/stamp.py pyide.py pyide.py ${{ steps.ver.outputs.version }} ${{ github.repository }}
+          bash packaging/macos/make_icns.sh assets/logo_128.png PyIDE.icns
+          pyinstaller --windowed --onedir --clean --name PyIDE --icon PyIDE.icns \
+            --osx-bundle-identifier io.github.pyide pyide.py
+          # An ad-hoc signature is needed for the app to start on Apple Silicon.
+          codesign --force --deep --sign - dist/PyIDE.app
+
+      - name: Make the disk image
+        run: |
+          mkdir -p dmgroot out
+          cp -R dist/PyIDE.app dmgroot/
+          ln -s /Applications dmgroot/Applications
+          name="PyIDE-${{ steps.ver.outputs.version }}-macOS-${{ steps.ver.outputs.arch }}.dmg"
+          hdiutil create -volname "PyIDE" -srcfolder dmgroot -ov -format UDZO "out/$name"
+          (cd out && shasum -a 256 "$name" > "$name.sha256")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PyIDE-macOS
+          path: out/*
+
+  linux-packages:
+    runs-on: ubuntu-22.04      # an older Linux, so the program also runs on older distributions
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        id: ver
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then v="${{ github.ref_name }}"; v="${v#v}"; else v="0.0.0-dev"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Install tkinter
+        run: sudo apt-get update && sudo apt-get install -y python3-tk tk-dev dpkg
+
+      - name: Build the program
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python -c "import tkinter; print('tk', tkinter.TkVersion)"
+          python tools/stamp.py pyide.py pyide.py ${{ steps.ver.outputs.version }} ${{ github.repository }}
+          pyinstaller --noconsole --onedir --clean --name PyIDE pyide.py
+
+      - name: Make the .deb, the .tar.gz and the source installer
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          bash packaging/linux/build_deb.sh dist/PyIDE "$v" assets/logo_128.png out amd64
+          tar -C dist -czf "out/PyIDE-$v-linux-x86_64.tar.gz" PyIDE
+          bash packaging/make_source_package.sh "$v" out
+          cp pyide.py out/pyide.py      # the in-app updater of install.sh installs downloads this file
+          (cd out && sha256sum * > SHA256SUMS-linux.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PyIDE-Linux
+          path: out/*
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [windows-installer, macos-dmg, linux-packages]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Attach everything to the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: installer/Output/*
+          files: release/*
           generate_release_notes: true

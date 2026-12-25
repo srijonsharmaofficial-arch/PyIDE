@@ -12,6 +12,8 @@ import queue
 import re
 import shlex
 import shutil
+import hashlib
+import platform
 import socket
 import io
 import tokenize as tokenize_mod
@@ -32,7 +34,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -1710,18 +1712,27 @@ def _registered_pythons():
     return out
 
 
+def _mac_stub(p):
+    return (sys.platform == "darwin" and p == "/usr/bin/python3"
+            and not os.path.exists("/Library/Developer/CommandLineTools/usr/bin/python3")
+            and not os.path.exists("/Applications/Xcode.app"))
+
+
 def find_python():
     if not getattr(sys, "frozen", False):
         return sys.executable
     cands = []
     for name in ("python", "python3", "py"):
         p = shutil.which(name)
-        if p and "WindowsApps" not in p:
+        if p and "WindowsApps" not in p and not _mac_stub(p):
             cands.append(p)
     cands += _registered_pythons()
+    if sys.platform != "win32":
+        cands += ["/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3",
+                  "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"]
     cands.append(bundled_python())
     for c in cands:
-        if os.path.isfile(c) and _works(c):
+        if os.path.isfile(c) and not _mac_stub(c) and _works(c):
             return c
     return None
 
@@ -3139,9 +3150,19 @@ def diff_line_marks(old, new, limit=4000):
     return added, changed, deleted
 
 
+def settings_dir():
+    home = os.path.expanduser("~")
+    base = os.environ.get("APPDATA")
+    if not base:
+        if sys.platform == "darwin" and not os.path.isdir(os.path.join(home, ".config", "PyIDE")):
+            base = os.path.join(home, "Library", "Application Support")
+        else:
+            base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    return os.path.join(base, "PyIDE")
+
+
 def settings_path():
-    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "PyIDE", "settings.json")
+    return os.path.join(settings_dir(), "settings.json")
 
 
 def load_settings():
@@ -3162,16 +3183,117 @@ def save_settings(d):
         pass
 
 
+def update_plan(assets, plat, frozen, exe, script, machine, have_pkexec):
+    by = {n.lower(): (n, u) for n, u in assets}
+
+    def pick(pred):
+        for low, (n, u) in by.items():
+            if pred(low):
+                return {"name": n, "url": u}
+        return None
+
+    def writable(path):
+        return os.access(path, os.W_OK)
+
+    if plat == "win32":
+        a = pick(lambda n: n.endswith(".exe") and "setup" in n)
+        return dict(a, mode="win") if a else None
+    norm = (exe or "").replace("\\", "/")
+    if plat == "darwin" and frozen and ".app/Contents/MacOS" in norm:
+        app = norm.split(".app/Contents/MacOS")[0] + ".app"
+        arch = "arm64" if machine in ("arm64", "aarch64") else "x86_64"
+        a = pick(lambda n: n.endswith(".dmg") and arch in n)
+        if a:
+            return dict(a, mode="mac-app" if writable(os.path.dirname(app)) else "mac-open", app=app)
+        return None
+    if plat.startswith("linux") and frozen and norm.startswith("/opt/pyide/"):
+        a = pick(lambda n: n.endswith(".deb") and ("amd64" in n or "x86_64" in n))
+        return dict(a, mode="deb") if (a and have_pkexec and machine in ("x86_64", "amd64")) else None
+    if not frozen and script and writable(os.path.dirname(script)) and not os.path.exists(
+            os.path.join(os.path.dirname(script), ".git")):
+        a = pick(lambda n: n == "pyide.py")
+        if a:
+            return dict(a, mode="script", target=script)
+    return None
+
+
+def installer_args(exe, env):
+    pf = [env.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")]
+    low = os.path.normcase(exe or "")
+    system_wide = any(p and low.startswith(os.path.normcase(p)) for p in pf)
+    return ["/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS", "/ALLUSERS" if system_wide else "/CURRENTUSER"]
+
+
+def parse_hashes(text):
+    out = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line)
+        if m:
+            out[os.path.basename(m.group(2))] = m.group(1).lower()
+    return out
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def apply_script_update(new_path, target, current_version):
+    try:
+        with open(new_path, encoding="utf-8") as f:
+            src = f.read()
+        compile(src, "pyide.py", "exec")
+    except (OSError, SyntaxError, ValueError) as ex:
+        return f"The downloaded file is not a working PyIDE: {ex}"
+    m = re.search(r'^APP_VERSION = "([^"]+)"', src, re.M)
+    if not m or parse_version(m.group(1)) <= parse_version(current_version):
+        return "The downloaded file is not newer than this version."
+    try:
+        shutil.copy2(target, target + ".bak")
+        tmp = target + ".new"
+        shutil.copyfile(new_path, tmp)
+        os.replace(tmp, target)
+    except OSError as ex:
+        return f"Could not replace the program file: {ex}"
+    return None
+
+
+MAC_UPDATE_SH = """#!/bin/bash
+# PyIDE update helper: waits for PyIDE to quit, swaps the app from the disk image, starts it again.
+PID="$1"; DMG="$2"; APP="$3"
+while kill -0 "$PID" 2>/dev/null; do sleep 0.3; done
+MNT="$(mktemp -d)"
+if hdiutil attach -nobrowse -readonly -noverify -mountpoint "$MNT" "$DMG" >/dev/null 2>&1; then
+  if [ -d "$MNT/PyIDE.app" ]; then
+    rm -rf "$APP.new" && cp -R "$MNT/PyIDE.app" "$APP.new" && xattr -cr "$APP.new" 2>/dev/null
+    if [ -d "$APP.new" ]; then rm -rf "$APP" && mv "$APP.new" "$APP"; fi
+  fi
+  hdiutil detach "$MNT" -quiet >/dev/null 2>&1
+  rm -f "$DMG"
+else
+  open "$DMG"; exit 1
+fi
+open "$APP"
+"""
+
+
 def parse_version(v):
     n = [int(x) for x in re.findall(r"\d+", v or "")[:3]]
     return tuple(n + [0] * (3 - len(n)))
 
 
 WHATS_NEW = {
-    "1.5.0": (
+    "1.5.1": (
         "\u2022  Outline and TODO list panel (Ctrl+Shift+L), tests runner (F7), Git panel (Ctrl+Shift+G)\n"
         "\u2022  Split view (Ctrl+\\) and a minimap. Green and orange bars in the gutter show lines changed since the last commit\n"
         "\u2022  Run history (Run menu)\n"
+        "\u2022  Installers for macOS and Linux (disk image, .deb and an install script)\n"
+        "\u2022  Works better on Mac and Linux: Cmd shortcuts, Python detection, pip help for system Python\n"
+        "\u2022  The Update button now installs updates by itself on macOS and Linux too"),
+    "1.5.0": (
         "\u2022  Projects: open a folder (Ctrl+Shift+O) and browse it in a sidebar (Ctrl+B). Quick open: Ctrl+P\n"
         "\u2022  Search in all files (Ctrl+Shift+F) and rename a name everywhere (F2)\n"
         "\u2022  A real debugger: click the gutter or press F9 for a breakpoint, F6 to debug. Over / Into / Out / Watch\n"
@@ -3317,6 +3439,7 @@ class IDE:
         self._upd = None
         self.update_info = None
         self._dl = None
+        self._relaunch = None
         self._guide = None
         self.stepping = False
         self._tracing = False
@@ -3392,7 +3515,7 @@ class IDE:
 
         mono = "TkFixedFont"
         fams = set(tkfont.families())
-        for f in ("Cascadia Code", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Courier New"):
+        for f in ("Cascadia Code", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", "Menlo", "SF Mono", "Ubuntu Mono", "Liberation Mono", "Noto Sans Mono", "Monaco", "Courier New"):
             if f in fams:
                 mono = f
                 break
@@ -3437,6 +3560,9 @@ class IDE:
             root.after(600, self.show_whats_new)
         root.after(900, self.offer_recovery)
         root.after(2500, self.check_update)
+        self._upd_last = time.time()
+        root.after(20 * 60 * 1000, self.update_loop)
+        root.bind("<FocusIn>", self.update_on_focus, add="+")
         pj = self.settings.get("project")
         if isinstance(pj, str) and os.path.isdir(pj):
             self.open_folder(pj)
@@ -3777,8 +3903,12 @@ class IDE:
         self._both = []
 
         def both(seq, fn):
-            self._both.append((seq, fn))
-            r.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
+            seqs = [seq]
+            if sys.platform == "darwin" and "Control-" in seq:
+                seqs.append(seq.replace("Control-", "Command-"))
+            for sq in seqs:
+                self._both.append((sq, fn))
+                r.bind(sq, lambda e, fn=fn: (fn(), "break")[1])
 
         both("<F5>", self.run)
         both("<Control-Return>", self.run)
@@ -3849,6 +3979,8 @@ class IDE:
         t.bind("<Control-K>", self.del_lines)
         t.bind("<Control-Button-1>", self.on_ctrl_click)
         t.bind("<Control-MouseWheel>", lambda e: (self.zoom(1 if e.delta > 0 else -1), "break")[1])
+        t.bind("<Control-Button-4>", lambda e: (self.zoom(1), "break")[1])
+        t.bind("<Control-Button-5>", lambda e: (self.zoom(-1), "break")[1])
         for seq, fn in self._both:
             t.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
 
@@ -4971,7 +5103,7 @@ class IDE:
         if self._det.is_alive():
             self._det.join()
         if not self.py:
-            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org (Windows, Mac) or with your package manager (Linux) and try again.")
             return
         src = self.get_src()
         inputs = []
@@ -5276,6 +5408,17 @@ class IDE:
         repo = f"\nhttps://github.com/{GITHUB_REPO}" if GITHUB_REPO else ""
         messagebox.showinfo(APP, f"PyIDE {APP_VERSION}\nPython: {self.py_version or 'not found'}{repo}")
 
+    def update_loop(self):
+        if self._dl is None:
+            self.check_update()
+        self._upd_last = time.time()
+        self.root.after(20 * 60 * 1000, self.update_loop)
+
+    def update_on_focus(self, e):
+        if e.widget is self.root and time.time() - self._upd_last > 600 and not self.update_info and self._dl is None:
+            self._upd_last = time.time()
+            self.check_update()
+
     def check_update(self, manual=False):
         if not GITHUB_REPO:
             if manual:
@@ -5289,11 +5432,12 @@ class IDE:
                     headers={"User-Agent": "PyIDE", "Accept": "application/vnd.github+json"})
                 with urllib.request.urlopen(req, timeout=8) as resp:
                     data = json.load(resp)
-                asset = next((a for a in data.get("assets", [])
-                              if a["name"].lower().endswith(".exe") and "setup" in a["name"].lower()), None)
+                assets = [(a["name"], a["browser_download_url"]) for a in data.get("assets", [])]
+                plan = update_plan(assets, sys.platform, bool(getattr(sys, "frozen", False)), sys.executable,
+                                   os.path.abspath(globals().get("__file__", "")), platform.machine().lower(),
+                                   shutil.which("pkexec") is not None and shutil.which("apt-get") is not None)
                 res = {"tag": data.get("tag_name", ""), "url": data.get("html_url", ""),
-                       "asset": asset["browser_download_url"] if asset else None,
-                       "name": asset["name"] if asset else None, "manual": manual}
+                       "plan": plan, "assets": dict(assets), "manual": manual}
             except Exception as ex:
                 res = {"error": str(ex), "manual": manual}
             self._upd = res
@@ -5318,20 +5462,34 @@ class IDE:
         r = self.update_info
         if not r or self._dl is not None:
             return
-        if not r.get("asset") or sys.platform != "win32":
+        plan = r.get("plan")
+        if not plan:
             webbrowser.open(r["url"])
             return
-        if not messagebox.askokcancel(
-                APP, f"PyIDE {r['tag']} will be downloaded and its installer will open.\n"
-                     "PyIDE closes first (you will be asked about unsaved files).\n\nContinue?"):
+        mode = plan["mode"]
+        if mode == "win":
+            text = (f"PyIDE {r['tag']} will be downloaded and its installer will open.\n"
+                    "PyIDE closes first (you will be asked about unsaved files).\n\nContinue?")
+        elif mode == "deb":
+            text = (f"PyIDE {r['tag']} will be downloaded and installed. Your computer asks for your password.\n"
+                    "PyIDE then restarts (unsaved files are saved first).\n\nContinue?")
+        elif mode == "mac-open":
+            text = (f"PyIDE {r['tag']} will be downloaded and its disk image opened.\n"
+                    "Drag PyIDE into Applications to finish.\n\nContinue?")
+        else:
+            text = (f"PyIDE {r['tag']} will be downloaded and installed.\n"
+                    "PyIDE then restarts (unsaved files are saved first).\n\nContinue?")
+        if not messagebox.askokcancel(APP, text):
             return
-        path = os.path.join(tempfile.gettempdir(), r["name"])
-        st = self._dl = {"pct": 0, "done": None, "error": None, "path": path}
+        if mode != "win" and not self.maybe_save_all():
+            return
+        path = os.path.join(tempfile.gettempdir(), plan["name"])
+        st = self._dl = {"pct": 0, "done": None, "error": None, "path": path, "mode": mode, "note": ""}
         self.upd_btn.config(state="disabled", text="Downloading\u2026 0%")
 
         def work():
             try:
-                req = urllib.request.Request(r["asset"], headers={"User-Agent": "PyIDE"})
+                req = urllib.request.Request(plan["url"], headers={"User-Agent": "PyIDE"})
                 with urllib.request.urlopen(req, timeout=30) as resp, open(path, "wb") as f:
                     total, got = int(resp.headers.get("Content-Length") or 0), 0
                     while True:
@@ -5342,33 +5500,79 @@ class IDE:
                         got += len(chunk)
                         if total:
                             st["pct"] = int(got * 100 / total)
+                self.verify_download(r, plan, path)
+                if mode == "deb":
+                    st["note"] = "Installing\u2026"
+                    p = subprocess.run(["pkexec", "apt-get", "install", "-y", path], stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, timeout=600)
+                    if p.returncode != 0:
+                        raise RuntimeError("The installation did not finish.\n" + (p.stdout or "")[-300:])
                 st["done"] = True
             except Exception as ex:
                 st["error"] = str(ex)
         threading.Thread(target=work, daemon=True).start()
 
+    def verify_download(self, r, plan, path):
+        for hn in (plan["name"] + ".sha256", "SHA256SUMS-linux.txt"):
+            url = r.get("assets", {}).get(hn)
+            if not url:
+                continue
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "PyIDE"}), timeout=20) as resp:
+                want = parse_hashes(resp.read().decode("utf-8", "replace")).get(plan["name"])
+            if want:
+                if sha256_file(path) != want:
+                    raise RuntimeError("The download is damaged (its checksum does not match). Please try again.")
+                return
+
     def dl_tick(self):
         st = self._dl
         if st["error"] or st["done"]:
             self._dl = None
+            tag = self.update_info["tag"]
             if st["error"]:
-                messagebox.showerror(APP, "The update could not be downloaded:\n" + st["error"][:300])
-                self.upd_btn.config(state="normal", text=f"\u2191  Update to {self.update_info['tag']}")
+                messagebox.showerror(APP, "The update could not be installed:\n" + st["error"][:300])
+                self.upd_btn.config(state="normal", text=f"\u2191  Update to {tag}")
                 return
-            if not self.maybe_save_all():
-                self.upd_btn.config(state="normal", text=f"\u2191  Update to {self.update_info['tag']}")
+            mode = st["mode"]
+            if mode == "win":
+                if not self.maybe_save_all():
+                    self.upd_btn.config(state="normal", text=f"\u2191  Update to {tag}")
+                    return
+                try:
+                    subprocess.Popen([st["path"]] + installer_args(sys.executable, os.environ))
+                except Exception as ex:
+                    messagebox.showerror(APP, f"Could not start the installer:\n{ex}")
+                    self.upd_btn.config(state="normal", text=f"\u2191  Update to {tag}")
+                    return
+                self.save_session()
+                self.stop()
+                self.root.after(500, self.root.destroy)
                 return
-            try:
-                os.startfile(st["path"])
-            except Exception as ex:
-                messagebox.showerror(APP, f"Could not start the installer:\n{ex}")
-                self.upd_btn.config(state="normal", text=f"\u2191  Update to {self.update_info['tag']}")
+            if mode == "mac-open":
+                subprocess.Popen(["open", st["path"]])
+                self.upd_btn.config(state="normal", text=f"\u2191  Update to {tag}")
                 return
-            self.save_session()
-            self.stop()
-            self.root.after(500, self.root.destroy)
+            relaunch = None
+            if mode == "script":
+                target = self.update_info["plan"]["target"]
+                err = apply_script_update(st["path"], target, APP_VERSION)
+                if err:
+                    messagebox.showerror(APP, err)
+                    self.upd_btn.config(state="normal", text=f"\u2191  Update to {tag}")
+                    return
+                relaunch = [sys.executable, target] + sys.argv[1:]
+            elif mode == "deb":
+                relaunch = [sys.executable] + sys.argv[1:]
+            elif mode == "mac-app":
+                helper = os.path.join(tempfile.gettempdir(), "pyide_update.sh")
+                with open(helper, "w", encoding="utf-8") as f:
+                    f.write(MAC_UPDATE_SH)
+                os.chmod(helper, 0o755)
+                relaunch = ["/bin/bash", helper, str(os.getpid()), st["path"], self.update_info["plan"]["app"]]
+            self._relaunch = relaunch
+            self.quit()
         else:
-            self.upd_btn.config(text=f"Downloading\u2026 {st['pct']}%")
+            self.upd_btn.config(text=st["note"] or f"Downloading\u2026 {st['pct']}%")
 
     def refresh_recent(self):
         m = self.recent_menu
@@ -5871,6 +6075,9 @@ class IDE:
         lb.pack(side="left", fill="both", expand=True)
         lb.bind("<Button-1>", self.on_tree_click)
         lb.bind("<Button-3>", self.on_tree_menu)
+        if sys.platform == "darwin":
+            lb.bind("<Button-2>", self.on_tree_menu)
+            lb.bind("<Control-Button-1>", self.on_tree_menu)
         self.tree_lb = lb
         self.tree_menu = tk.Menu(self.root, tearoff=0)
 
@@ -7391,7 +7598,7 @@ class IDE:
             self._det.join()
         py = self.run_python()
         if not py:
-            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org (Windows, Mac) or with your package manager (Linux) and try again.")
             return
         self.show_pane("tests")
         self.tst_busy = True
@@ -7974,6 +8181,15 @@ class IDE:
             return None
         return [x[1:-1] if len(x) >= 2 and x[0] == x[-1] and x[0] in "\"'" else x for x in parts]
 
+    def py_managed(self, py):
+        try:
+            r = subprocess.run([py, "-c", "import sysconfig,os;print(os.path.exists(os.path.join("
+                                          "sysconfig.get_path('stdlib'),'EXTERNALLY-MANAGED')))"],
+                               capture_output=True, text=True, timeout=10, env=self.child_env())
+            return r.stdout.strip() == "True" and not (self.project and venv_python(self.project) == py)
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def pip_install(self, pkg):
         if self.proc is not None and self.proc.poll() is None:
             self.root.bell()
@@ -7981,7 +8197,7 @@ class IDE:
         if self._det.is_alive():
             self._det.join()
         if not self.py:
-            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org (Windows, Mac) or with your package manager (Linux) and try again.")
             return
         if self.py_version.endswith("(bundled)"):
             messagebox.showinfo(APP, "PyIDE is using its built-in Python, which cannot install packages.\n\n"
@@ -7990,6 +8206,11 @@ class IDE:
             return
         if not messagebox.askokcancel(APP, f"Install \"{pkg}\" from PyPI with pip?\n\n"
                                            "Only continue if you trust this package name."):
+            return
+        if sys.platform != "win32" and self.py_managed(self.run_python()):
+            messagebox.showinfo(APP, "Your operating system manages this Python, so pip may not install into it.\n\n"
+                                     "Use Project > Create virtual environment (open a folder first). "
+                                     "PyIDE then installs packages into that environment.")
             return
         self.exit_step()
         self.clear_out()
@@ -8047,7 +8268,7 @@ class IDE:
         if self._det.is_alive():
             self._det.join()
         if not self.py:
-            messagebox.showerror(APP, "Python was not found. Install Python from python.org and try again.")
+            messagebox.showerror(APP, "Python was not found. Install Python from python.org (Windows, Mac) or with your package manager (Linux) and try again.")
             return
         if self.path:
             if self.dirty and not self.save():
@@ -8293,6 +8514,12 @@ class IDE:
         self.tests_stop()
         if self.tmpdir:
             shutil.rmtree(self.tmpdir, ignore_errors=True)
+        if self._relaunch:
+            try:
+                subprocess.Popen(self._relaunch, start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
         self.root.destroy()
 
 

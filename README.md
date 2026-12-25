@@ -12,7 +12,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
-## What is new in 1.5.0
+## What is new in 1.5.1 and 1.5.0
 
 - **Projects.** Open a folder (Ctrl+Shift+O) and browse it in a sidebar (Ctrl+B). Ctrl+P opens any file by typing part of its name. Right-click the sidebar to create, rename or delete files. One file can be the project's main file (Project menu).
 - **Search and rename.** Ctrl+Shift+F searches every file in the project (plain text, whole word or regular expression). F2 renames a variable, function or class everywhere it is used.
@@ -26,6 +26,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - **Git panel** (Ctrl+Shift+G). See changed files, stage, view the diff, commit, pull and push. Green and orange bars in the gutter show lines changed since the last commit.
 - **Split view** (Ctrl+\\) shows a second file beside the one you edit (read only). A **minimap** shows the whole file at a glance; click it to jump.
 - **Run history** in the Run menu lists recent runs with their time; pick one to run it again.
+- **macOS and Linux installers.** A disk image for Mac, a `.deb` and a tarball for Linux, and an `install.sh` that works on any Mac or Linux computer.
 - **Settings window** (Ctrl+,): font, font size, word wrap, auto-closing brackets, autosave of project files.
 
 ## What was new in 1.4.0
@@ -58,7 +59,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - PyIDE checks this repository's latest GitHub Release when it starts. When a newer version exists, an
   amber **Update** button appears in the toolbar. One click downloads the new installer, closes PyIDE and
   opens the installer, which upgrades the app in place. Settings and files are kept.
-- To publish an update: `git tag v1.5.0 && git push origin v1.5.0`. GitHub builds the installer and attaches it.
+- To publish an update: `git tag v1.5.1 && git push origin v1.5.1`. GitHub builds the installer and attaches it.
 
 ## Editor
 
@@ -105,6 +106,64 @@ bundled in the installer. If Python is already installed, PyIDE uses that one.
 > the installer is not code-signed. Click **More info**, then **Run anyway**.
 > Each release also has a `.sha256` file if you want to check the download.
 
+## Install (macOS)
+
+**Disk image (easiest).** Download `PyIDE-<version>-macOS-arm64.dmg` from the **[Releases](../../releases/latest)** page,
+open it and drag **PyIDE** into **Applications**. The first time, right-click the app and choose **Open**, then **Open**
+again (the app is not signed with a paid Apple certificate, so macOS asks once). If macOS says the app is damaged, run
+`xattr -dr com.apple.quarantine /Applications/PyIDE.app` in Terminal.
+The disk image is for Apple Silicon Macs. On an Intel Mac use the source installer below.
+
+To run your programs PyIDE needs Python 3. Install it from [python.org](https://www.python.org/downloads/) (it includes
+tkinter), or with `brew install python-tk`.
+
+**Source installer (any Mac).** Download `PyIDE-<version>-source.tar.gz`, then in Terminal:
+
+```
+tar xzf PyIDE-*-source.tar.gz && cd PyIDE-*/ && ./install.sh
+```
+
+It creates `~/Applications/PyIDE.app` and a `pyide` command. `./uninstall.sh` removes it again.
+
+## Install (Linux)
+
+**Debian, Ubuntu, Mint:** download `PyIDE-<version>-linux-amd64.deb` from the Releases page and install it:
+
+```
+sudo apt install ./PyIDE-*-linux-amd64.deb
+```
+
+**Any other distribution:** download `PyIDE-<version>-source.tar.gz` and run the installer. It needs Python 3.8 or newer with
+tkinter, and offers to install tkinter for you (apt, dnf, pacman or zypper):
+
+```
+tar xzf PyIDE-*-source.tar.gz && cd PyIDE-*/ && ./install.sh
+```
+
+PyIDE then appears in your applications menu, and the `pyide` command starts it. `./uninstall.sh` removes it
+(`--purge` also deletes your settings). A ready-to-run `PyIDE-<version>-linux-x86_64.tar.gz` is available too:
+unpack it and start the `PyIDE` file.
+
+On Debian and Ubuntu the system Python is "externally managed", so `pip` refuses to install into it. In PyIDE use
+**Project > Create virtual environment** and install packages there.
+
+Settings are kept in `~/.config/PyIDE` (Linux) or `~/Library/Application Support/PyIDE` (macOS).
+
+## Updates
+
+PyIDE checks GitHub for a newer release when it starts. When there is one, an **Update** button appears.
+
+| How you installed it | What the button does |
+|---|---|
+| Windows installer | Downloads the new installer and runs it |
+| macOS `.dmg` (Apple Silicon) | Downloads the new disk image, replaces `PyIDE.app` in place and restarts. If the app is not in a folder you can write to, it opens the disk image for you |
+| Linux `.deb` | Downloads the new `.deb` and installs it (your computer asks for your password), then restarts |
+| `install.sh` (Mac or Linux) | Downloads the new `pyide.py`, keeps the old one as `pyide.py.bak`, and restarts |
+| Linux `.tar.gz`, Intel Mac `.dmg`, running from a git checkout | Opens the release page |
+
+Downloads are checked against the published SHA-256 checksums.
+
+
 ## Run from source (Windows, macOS, Linux)
 
 Needs Python 3.8 or newer with Tkinter (included in the python.org installers).
@@ -149,10 +208,17 @@ git tag v1.0.1
 git push origin v1.0.1
 ```
 
-The **Build Windows installer** workflow builds the app with PyInstaller, bundles
-an embeddable Python, builds the installer with Inno Setup and attaches
-`PyIDE-Setup-1.0.1.exe` to a new GitHub Release. You can also start it by hand from the
-**Actions** tab; the installer is then kept as a build artifact instead.
+The **Build installers** workflow builds everything in parallel and attaches it to a new GitHub Release:
+
+| Platform | Files |
+|---|---|
+| Windows | `PyIDE-Setup-<version>.exe` (PyInstaller, a bundled embeddable Python, Inno Setup) |
+| macOS | `PyIDE-<version>-macOS-arm64.dmg` (PyInstaller app, ad-hoc signed) |
+| Linux | `PyIDE-<version>-linux-amd64.deb`, `PyIDE-<version>-linux-x86_64.tar.gz` |
+| Mac and Linux | `PyIDE-<version>-source.tar.gz` (runs `install.sh`) |
+
+You can also start it by hand from the **Actions** tab; the files are then kept as build artifacts instead.
+The Mac and Linux builds are unsigned. A paid Apple certificate would remove the first-run "Open" step on macOS.
 
 The bundled Python is a fallback: it has no `pip` and no `tkinter`. To change its version,
 edit `BUNDLED_PYTHON` in `.github/workflows/release.yml`.
