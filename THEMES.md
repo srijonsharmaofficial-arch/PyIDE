@@ -1,3 +1,6 @@
+> **Easiest way:** open **View > Theme > Theme editor**, click any colour box to pick a colour, and press **Save theme**.
+> The rest of this guide is for people who prefer to write the theme file by hand.
+
 # Make your own PyIDE theme
 
 A theme is one small text file. You do not need to know how to program. Change some colours, save, and PyIDE updates **while it is running**.

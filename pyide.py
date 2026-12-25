@@ -34,7 +34,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -198,8 +198,64 @@ _EXTRA = {
                            gutter="#a8a8a8", sel="#004f9e", amber="#ffd60a"),
                       dict(k="#ff7ab2", k2="#5dd8ff", s="#9ee27d", n="#ffb86b", c="#b0b0b0", f="#6cb6ff",
                            t="#ffd60a", d="#ffd60a", v="#8fe3ff", sf="#5dd8ff")),
+    "Gruvbox Dark": ("dark",
+                     dict(bg="#282828", chrome="#1d2021", panel="#32302f", line="#3c3836", term="#1d2021",
+                          text="#ebdbb2", dim="#a89984", accent="#83a598", run="#4f9a5a", err="#fb4934",
+                          gutter="#7c6f64", sel="#504945", amber="#fabd2f"),
+                     dict(k="#fb4934", k2="#8ec07c", s="#b8bb26", n="#d3869b", c="#928374", f="#fabd2f",
+                          t="#83a598", d="#fe8019", v="#ebdbb2", sf="#8ec07c")),
+    "Tokyo Night": ("dark",
+                    dict(bg="#1a1b26", chrome="#16161e", panel="#24283b", line="#292e42", term="#13141c",
+                         text="#c0caf5", dim="#7982ad", accent="#7aa2f7", run="#2f9e6a", err="#f7768e",
+                         gutter="#565f89", sel="#33467c", amber="#e0af68"),
+                    dict(k="#bb9af7", k2="#7dcfff", s="#9ece6a", n="#ff9e64", c="#6b749f", f="#7aa2f7",
+                         t="#2ac3de", d="#e0af68", v="#c0caf5", sf="#73daca")),
+    "One Dark": ("dark",
+                 dict(bg="#282c34", chrome="#21252b", panel="#2c313a", line="#3b4048", term="#1e2227",
+                      text="#d0d5df", dim="#8a919f", accent="#61afef", run="#3f9a58", err="#e06c75",
+                      gutter="#5c6370", sel="#3e4451", amber="#d9b36f"),
+                 dict(k="#c678dd", k2="#56b6c2", s="#98c379", n="#d19a66", c="#7f848e", f="#61afef",
+                      t="#e5c07b", d="#e5c07b", v="#e06c75", sf="#56b6c2")),
+    "Catppuccin Mocha": ("dark",
+                         dict(bg="#1e1e2e", chrome="#181825", panel="#313244", line="#45475a", term="#11111b",
+                              text="#cdd6f4", dim="#9399b2", accent="#89b4fa", run="#3f9a5e", err="#f38ba8",
+                              gutter="#6c7086", sel="#45475a", amber="#f9e2af"),
+                         dict(k="#cba6f7", k2="#89dceb", s="#a6e3a1", n="#fab387", c="#7f849c", f="#89b4fa",
+                              t="#f9e2af", d="#f5c2e7", v="#f2cdcd", sf="#94e2d5")),
+    "Solarized Dark": ("dark",
+                       dict(bg="#002b36", chrome="#00212b", panel="#073642", line="#0f4a58", term="#00202a",
+                            text="#b8c6c7", dim="#8a9ea0", accent="#2aa198", run="#2f9a5a", err="#e8605c",
+                            gutter="#587a82", sel="#0e4a5a", amber="#d9a521"),
+                       dict(k="#a9b800", k2="#2aa198", s="#4cb5a8", n="#e0609a", c="#7b9ba2", f="#4a9fe0",
+                            t="#d9a521", d="#e0713a", v="#83a5c2", sf="#2aa198")),
+    "Ayu Mirage": ("dark",
+                   dict(bg="#1f2430", chrome="#191e2a", panel="#272d3b", line="#323a4c", term="#171b26",
+                        text="#dedcd5", dim="#8590a6", accent="#73d0ff", run="#3f9a60", err="#f28779",
+                        gutter="#5c6773", sel="#34455a", amber="#ffcc66"),
+                   dict(k="#ffad66", k2="#5ccfe6", s="#d5ff80", n="#dfbfff", c="#7a8699", f="#ffd173",
+                        t="#73d0ff", d="#f29e74", v="#dedcd5", sf="#95e6cb")),
+    "GitHub Light": ("light",
+                     dict(bg="#ffffff", chrome="#f6f8fa", panel="#eaeef2", line="#d0d7de", term="#f6f8fa",
+                          text="#1f2328", dim="#59636e", accent="#0969da", run="#1a7f37", err="#cf222e",
+                          gutter="#8c959f", sel="#b6d6f7", amber="#8a5a00"),
+                     dict(k="#cf222e", k2="#0550ae", s="#0a3069", n="#0550ae", c="#6e7781", f="#8250df",
+                          t="#953800", d="#8250df", v="#1f2328", sf="#0a3069")),
+    "Paper": ("light",
+              dict(bg="#f7f1e3", chrome="#ece4d0", panel="#e3dac3", line="#d3c9ae", term="#f1e9d6",
+                   text="#33302a", dim="#6e6858", accent="#a1582c", run="#2f7d4a", err="#b3261e",
+                   gutter="#9a927c", sel="#e3cfa6", amber="#8a5a00"),
+              dict(k="#9c3d54", k2="#2c6e7a", s="#3d6b2c", n="#a24b10", c="#857d68", f="#2f5a99",
+                   t="#8a5a00", d="#7a4a9c", v="#4a4639", sf="#2c6e7a")),
+    "Catppuccin Latte": ("light",
+                         dict(bg="#eff1f5", chrome="#e6e9ef", panel="#dce0e8", line="#ccd0da", term="#e9ecf1",
+                              text="#3a3d57", dim="#62657c", accent="#1e66f5", run="#2a8a3e", err="#d20f39",
+                              gutter="#9ca0b0", sel="#c5d3f7", amber="#8f5a00"),
+                         dict(k="#8839ef", k2="#04788f", s="#2b7a1f", n="#c24c06", c="#7c7f93", f="#1e66f5",
+                              t="#8f5a00", d="#a8328b", v="#3a3d57", sf="#04788f")),
 }
-BUILTIN_ORDER = ("Dark", "Light", "Midnight", "Dracula", "Nord", "Monokai", "Solarized Light", "High Contrast")
+BUILTIN_ORDER = ("Dark", "Light", "Midnight", "Dracula", "Nord", "Monokai", "Solarized Light", "High Contrast",
+                 "Gruvbox Dark", "Tokyo Night", "One Dark", "Catppuccin Mocha", "Solarized Dark", "Ayu Mirage",
+                 "GitHub Light", "Paper", "Catppuccin Latte")
 
 
 def builtin_theme(name):
@@ -326,6 +382,45 @@ def apply_theme(name):
         SYN[k] = _mk("syn:" + k, syn.get(k, SYN_DARK[k]))
     CURRENT.update(name=canon, kind=kind, path=path)
     return canon
+
+
+CORE_LABELS = (("bg", "Editor background"), ("text", "Text"), ("dim", "Muted text"), ("chrome", "Toolbars and tabs"),
+               ("panel", "Panels"), ("line", "Borders"), ("term", "Output background"), ("accent", "Accent (links, focus)"),
+               ("run", "Run button"), ("err", "Errors"), ("amber", "Warnings and highlights"),
+               ("gutter", "Line numbers"), ("sel", "Selection"))
+SYN_LABELS = (("k", "Keywords (if, def, return)"), ("k2", "Built-in names and constants"), ("s", "Strings"),
+              ("n", "Numbers"), ("c", "Comments"), ("f", "Functions"), ("t", "Types and classes"),
+              ("d", "Decorators"), ("v", "Variables"), ("sf", "Text inside f-strings"))
+
+
+def apply_palette(name, kind, core, syn):
+    colors = derive(core, syn)
+    for k in THEME_DARK:
+        C[k] = _mk(k, colors.get(k, THEME_DARK[k]))
+    for k in SYN_KEYS:
+        SYN[k] = _mk("syn:" + k, syn[k])
+    CURRENT.update(name=name, kind=kind, path=None)
+
+
+def theme_values(name):
+    _n, kind, colors, syn, path = resolve_theme(name)
+    return (kind, {k: str(colors.get(k, THEME_DARK[k])) for k in CORE_KEYS},
+            {k: str(syn.get(k, SYN_DARK[k])) for k in SYN_KEYS}, path)
+
+
+def theme_file_text(name, kind, core, syn):
+    data = {"name": name, "base": kind, "colors": dict(core), "syntax": {SYN_LONG[k]: syn[k] for k in SYN_KEYS}}
+    return json.dumps(data, indent=2) + "\n"
+
+
+def new_theme_path(folder, name):
+    stem = re.sub(r"[^A-Za-z0-9 _-]+", "", name).strip().replace(" ", "-").lower() or "my-theme"
+    path = os.path.join(folder, stem + ".json")
+    n = 2
+    while os.path.exists(path):
+        path = os.path.join(folder, f"{stem}-{n}.json")
+        n += 1
+    return path
 
 
 def theme_template(name, kind):
@@ -3286,6 +3381,10 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.5.3": (
+        "\u2022  9 new themes: Gruvbox Dark, Tokyo Night, One Dark, Catppuccin Mocha, Solarized Dark, Ayu Mirage, GitHub Light, Paper, Catppuccin Latte\n"
+        "\u2022  Make your own theme with colour pickers: View \u25B8 Theme \u25B8 Theme editor. No code or files needed\n"
+        "\u2022  See the change live in the whole app, then Save. Edit or delete your themes any time"),
     "1.5.2": (
         "\u2022  PyIDE now looks for new versions by itself while it stays open, so the Update button appears without a manual check\n"
         "\u2022  Windows: the update installs quietly and does not ask the same questions again; PyIDE restarts when it is done\n"
@@ -3366,9 +3465,10 @@ GUIDE = [
      "More tabs beside Output: Outline (functions and TODOs), Tests (F7) and Git (commit your work).",
      None),
     ("6.  Make it yours",
-     "PyIDE has 8 themes. Pick one in View \u25B8 Theme, or click the theme name in the bottom bar. "
+     "PyIDE has 17 themes. Pick one in View \u25B8 Theme, or click the theme name in the bottom bar. "
      "The whole app changes at once.\n\n"
-     "To make your own, choose View \u25B8 Theme \u25B8 Create your own theme. PyIDE saves a ready-made file and opens it. "
+     "To make your own, choose View \u25B8 Theme \u25B8 Theme editor: click a colour box, pick a colour, and watch the app change. Press Save when you like it. "
+     "(Advanced: View \u25B8 Theme \u25B8 Create a theme as a file lets you write the colours in a text file.) "
      "Change a colour, press Ctrl+S, and the app updates right away. Your themes live in the folder "
      "View \u25B8 Theme \u25B8 Open themes folder shows. The full guide is THEMES.md on the project page.",
      '{ "name": "Ocean", "base": "dark",\n  "colors": { "bg": "#0b1d2a", "accent": "#4cc9f0" } }'),
@@ -4608,6 +4708,7 @@ class IDE:
                 ("Show TODO list", "", lambda: (self.show_pane("outline"), self.outline_mode("todo"))),
                 ("Show Git", "Ctrl+Shift+G", lambda: self.show_pane("git")), ("Show tests", "", lambda: self.show_pane("tests")),
                 ("Split view", "Ctrl+\\", self.split_choose), ("Show or hide minimap", "", self.mm_toggle)]
+        cmds += [("Theme editor (colour pickers)", "", self.open_theme_editor)]
         cmds += [("Theme: " + n, "", lambda n=n: self.set_theme(n)) for n, _k, _p in list_themes()]
         cmds += [("Example: " + n, "", lambda c=c: self.load_example(c)) for n, c in EXAMPLES]
         if items is not None:
@@ -5729,7 +5830,8 @@ class IDE:
                                   command=lambda n=name: self.set_theme(n))
         m.add_separator()
         m.add_command(label="Choose theme\u2026", command=self.choose_theme)
-        m.add_command(label="Create your own theme\u2026", command=self.new_theme)
+        m.add_command(label="Theme editor (colour pickers)\u2026", command=self.open_theme_editor)
+        m.add_command(label="Create a theme as a file\u2026", command=self.new_theme)
         m.add_command(label="Open themes folder", command=self.open_themes_folder)
         m.add_command(label="Reload themes", command=self.reload_themes)
         m.add_command(label="How to make a theme\u2026", command=self.show_theme_guide)
@@ -5808,13 +5910,233 @@ class IDE:
         tk.Button(foot, text="Cancel", command=cancel, bd=0, relief="flat", padx=14, pady=6, bg=C["btn"],
                   fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2",
                   font=(fam, 10)).pack(side="right", padx=(0, 8))
-        tk.Button(foot, text="New theme\u2026", command=lambda: (cancel(), self.new_theme()), bd=0, relief="flat",
+        tk.Button(foot, text="Edit colours\u2026", command=lambda: (cancel(), self.open_theme_editor()), bd=0, relief="flat",
                   padx=14, pady=6, bg=C["btn"], fg=C["text"], activebackground=C["btn_act"],
                   activeforeground=C["text"], cursor="hand2", font=(fam, 10)).pack(side="left")
         win.bind("<Return>", accept)
         win.bind("<Escape>", cancel)
         win.protocol("WM_DELETE_WINDOW", cancel)
         lb.focus_set()
+
+    def open_theme_editor(self, start=None):
+        if getattr(self, "_te_win", None) is not None:
+            try:
+                self._te_win.lift()
+                return
+            except tk.TclError:
+                self._te_win = None
+        if self._theme_win is not None:
+            try:
+                self._theme_win.destroy()
+            except tk.TclError:
+                pass
+            self._theme_win = None
+        r = self.root
+        keep = self.theme_name
+        kind0, core0, syn0, path0 = theme_values(start or self.theme_name)
+        st = {"path": path0, "kind": kind0}
+        names = [n for n, _k, _p in list_themes()]
+        win = tk.Toplevel(r)
+        self._te_win = win
+        win.title("Theme editor")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        fam = self.ui_font.actual("family")
+        w, h = 800, 640
+        win.geometry(f"{w}x{h}+{r.winfo_rootx() + max(0, (r.winfo_width() - w) // 2)}"
+                     f"+{r.winfo_rooty() + max(0, (r.winfo_height() - h) // 2)}")
+        win.resizable(False, False)
+        tk.Label(win, text="Theme editor", bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"),
+                 anchor="w").pack(fill="x", padx=22, pady=(16, 0))
+        tk.Label(win, text="Click a colour box to pick a colour, or type a code like #1e1e2e. The whole app changes while you choose.",
+                 bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w", justify="left").pack(fill="x", padx=22, pady=(2, 8))
+
+        top = tk.Frame(win, bg=C["bg"])
+        top.pack(fill="x", padx=22, pady=(0, 8))
+        tk.Label(top, text="Name", bg=C["bg"], fg=C["dim"], font=self.ui_font).pack(side="left")
+        name_var = tk.StringVar(value=start or self.theme_name if path0 else "My theme")
+        ne = tk.Entry(top, textvariable=name_var, width=22, bg=C["panel"], fg=C["text"], insertbackground=C["caret_col"],
+                      relief="flat", highlightthickness=1, highlightbackground=C["line"], highlightcolor=C["accent"],
+                      font=self.ui_font)
+        ne.pack(side="left", padx=(8, 16), ipady=3)
+        kind_var = tk.StringVar(value=kind0)
+        for label, val in (("Dark", "dark"), ("Light", "light")):
+            tk.Radiobutton(top, text=label, variable=kind_var, value=val, bg=C["bg"], fg=C["text"],
+                           selectcolor=C["panel"], activebackground=C["bg"], activeforeground=C["text"],
+                           highlightthickness=0, font=self.ui_font, command=lambda: st.update(kind=kind_var.get())
+                           ).pack(side="left", padx=(0, 6))
+        tk.Label(top, text="Start from", bg=C["bg"], fg=C["dim"], font=self.ui_font).pack(side="left", padx=(16, 6))
+        start_var = tk.StringVar(value=start or self.theme_name)
+        om = tk.OptionMenu(top, start_var, *names, command=lambda n: load(n))
+        om.config(bg=C["btn"], fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"],
+                  highlightthickness=0, bd=0, font=self.ui_font)
+        om["menu"].config(bg=C["panel"], fg=C["text"], font=self.ui_font)
+        om.pack(side="left")
+
+        body = tk.Frame(win, bg=C["bg"])
+        body.pack(fill="x", padx=22)
+        vals, sw, ents = {}, {}, {}
+
+        def column(parent, title, rows, keys_syn):
+            col = tk.Frame(parent, bg=C["bg"])
+            col.pack(side="left", fill="y", padx=(0, 26), anchor="n")
+            tk.Label(col, text=title, bg=C["bg"], fg=C["accent"], font=(fam, 10, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+            for key, label in rows:
+                row = tk.Frame(col, bg=C["bg"])
+                row.pack(fill="x", pady=2)
+                tk.Label(row, text=label, width=26, bg=C["bg"], fg=C["text"], font=self.ui_font, anchor="w").pack(side="left")
+                box = tk.Label(row, width=4, height=1, bg="#000000", cursor="hand2", relief="solid", bd=1)
+                box.pack(side="left", padx=(0, 6))
+                box.bind("<Button-1>", lambda e, k=key: pick(k))
+                var = tk.StringVar()
+                en = tk.Entry(row, textvariable=var, width=9, bg=C["panel"], fg=C["text"], insertbackground=C["caret_col"],
+                              relief="flat", highlightthickness=1, highlightbackground=C["line"],
+                              highlightcolor=C["accent"], font=self.font)
+                en.pack(side="left", ipady=1)
+                en.bind("<KeyRelease>", lambda e, k=key: typed(k))
+                vals[key], sw[key], ents[key] = var, box, en
+        column(body, "Interface", [(k, l) for k, l in CORE_LABELS], False)
+        column(body, "Code colours", [("syn:" + k, l) for k, l in SYN_LABELS], True)
+
+        pv = tk.Text(win, height=8, width=60, bd=0, highlightthickness=1, highlightbackground=C["line"], padx=12, pady=8,
+                     font=self.font, wrap="none", cursor="arrow")
+        pv.pack(fill="x", padx=22, pady=(12, 4))
+        sample = [("# A little preview\n", "c"), ("import ", "k"), ("math\n\n", None), ("@", "d"), ("cached\n", "d"),
+                  ("def ", "k"), ("area", "f"), ("(radius: ", None), ("float", "t"), ("):\n    ", None),
+                  ("return ", "k"), ("round", "k2"), ("(math.pi * radius ** ", None), ("2", "n"), (", ", None),
+                  ("2", "n"), (")\n\n", None), ("name = ", None), ("\"Ada\"", "s"), ("\nprint(", None),
+                  ("f\"Hello {", "s"), ("name", "sf"), ("}\"", "s"), (")", None)]
+        for i, (txt, tag) in enumerate(sample):
+            pv.insert("end", txt, (tag,) if tag else ())
+        pv.config(state="disabled")
+        info = tk.Label(win, text="", bg=C["bg"], fg=C["dim"], font=self.ui_font, anchor="w")
+        info.pack(fill="x", padx=22)
+
+        def read():
+            core = {k: vals[k].get() for k in CORE_KEYS}
+            syn = {k: vals["syn:" + k].get() for k in SYN_KEYS}
+            return core, syn
+
+        def refresh_preview(core, syn):
+            pv.config(bg=core["bg"], fg=core["text"], insertbackground=core["text"])
+            pv.tag_configure("sel", background=core["sel"])
+            for k in SYN_KEYS:
+                pv.tag_configure(k, foreground=syn[k])
+            ratio = contrast(core["text"], core["bg"])
+            msg = ("Text is easy to read" if ratio >= 7 else "Text is readable" if ratio >= 4.5 else
+                   "Text may be hard to read: make the text or the background lighter or darker")
+            info.config(text=f"{msg}  ({ratio:.1f} : 1)", fg=C["dim"] if ratio >= 4.5 else C["err"])
+
+        def changed():
+            core, syn = read()
+            apply_palette(name_var.get().strip() or "Preview", st["kind"], core, syn)
+            self.retheme()
+            refresh_preview(core, syn)
+
+        def setv(key, hx):
+            hx = norm_hex(hx)
+            if not hx:
+                return
+            vals[key].set(hx)
+            sw[key].config(bg=hx)
+
+        def pick(key):
+            from tkinter import colorchooser
+            res = colorchooser.askcolor(color=vals[key].get(), parent=win, title="Pick a colour")
+            if res and res[1]:
+                setv(key, res[1])
+                changed()
+
+        def typed(key):
+            hx = norm_hex(vals[key].get())
+            ents[key].config(highlightbackground=C["line"] if hx else C["err"])
+            if hx:
+                sw[key].config(bg=hx)
+                changed()
+
+        def load(name):
+            kind, core, syn, path = theme_values(name)
+            st["kind"], st["path"] = kind, path
+            kind_var.set(kind)
+            for k in CORE_KEYS:
+                setv(k, core[k])
+            for k in SYN_KEYS:
+                setv("syn:" + k, syn[k])
+            name_var.set(name if path else "My " + name)
+            changed()
+
+        def close():
+            self._te_win = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+        def cancel(e=None):
+            self.set_theme(keep, save=False)
+            close()
+
+        def save():
+            nm = name_var.get().strip()[:40]
+            if not nm:
+                messagebox.showinfo(APP, "Give your theme a name first.", parent=win)
+                return
+            if nm.lower() in {b.lower() for b in BUILTIN_ORDER}:
+                messagebox.showinfo(APP, f"\"{nm}\" is the name of a built-in theme. Choose another name.", parent=win)
+                return
+            customs, _p = load_custom_themes()
+            for other, v in customs.items():
+                if other.lower() == nm.lower() and os.path.normcase(v["path"]) != os.path.normcase(st["path"] or ""):
+                    messagebox.showinfo(APP, f"You already have a theme called \"{other}\". Choose another name.", parent=win)
+                    return
+            core, syn = read()
+            if not all(norm_hex(v) for v in list(core.values()) + list(syn.values())):
+                messagebox.showinfo(APP, "One of the colour codes is not a colour like #1e1e2e (shown in red).", parent=win)
+                return
+            folder = themes_dir()
+            path = st["path"] or new_theme_path(folder, nm)
+            try:
+                os.makedirs(folder, exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(theme_file_text(nm, st["kind"], core, syn))
+            except OSError as ex:
+                messagebox.showerror(APP, f"Could not save the theme:\n{ex}", parent=win)
+                return
+            real = self.custom_name_for(path) or "Dark"
+            close()
+            self.set_theme(real)
+            self.st_problem.config(text=f"Theme \"{real}\" saved")
+
+        def delete():
+            if st["path"] and messagebox.askyesno(APP, "Delete this theme for good?", parent=win):
+                try:
+                    os.remove(st["path"])
+                except OSError as ex:
+                    messagebox.showerror(APP, str(ex), parent=win)
+                    return
+                close()
+                self.set_theme("Dark")
+
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(side="bottom", fill="x", padx=22, pady=14)
+        tk.Button(foot, text="Save theme", command=save, bd=0, relief="flat", padx=16, pady=6, bg=C["run"], fg="#fff",
+                  activebackground=C["run_hi"], activeforeground="#fff", cursor="hand2",
+                  font=(fam, 10, "bold")).pack(side="right")
+        tk.Button(foot, text="Cancel", command=cancel, bd=0, relief="flat", padx=14, pady=6, bg=C["btn"], fg=C["text"],
+                  activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2",
+                  font=(fam, 10)).pack(side="right", padx=(0, 8))
+        if path0:
+            tk.Button(foot, text="Delete this theme", command=delete, bd=0, relief="flat", padx=14, pady=6,
+                      bg=C["btn"], fg=C["err"], activebackground=C["btn_act"], activeforeground=C["err"],
+                      cursor="hand2", font=(fam, 10)).pack(side="left")
+        win.bind("<Escape>", cancel)
+        win.protocol("WM_DELETE_WINDOW", cancel)
+        for k in CORE_KEYS:
+            setv(k, core0[k])
+        for k in SYN_KEYS:
+            setv("syn:" + k, syn0[k])
+        refresh_preview(core0, syn0)
+        ne.focus_set()
 
     def new_theme(self):
         name = simpledialog.askstring(APP, "Name for your new theme:", parent=self.root, initialvalue="My theme")

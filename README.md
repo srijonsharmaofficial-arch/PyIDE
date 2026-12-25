@@ -12,8 +12,9 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
-## What is new in 1.5.2, 1.5.1 and 1.5.0
+## What is new in 1.5.3, 1.5.2, 1.5.1 and 1.5.0
 
+- **1.5.3:** 9 new themes (17 in all) and a **theme editor with colour pickers**: View > Theme > Theme editor. No code needed.
 - **1.5.2:** automatic update checks while PyIDE is open, quiet updates on Windows, and one-click updates on macOS and Linux.
 - **Projects.** Open a folder (Ctrl+Shift+O) and browse it in a sidebar (Ctrl+B). Ctrl+P opens any file by typing part of its name. Right-click the sidebar to create, rename or delete files. One file can be the project's main file (Project menu).
 - **Search and rename.** Ctrl+Shift+F searches every file in the project (plain text, whole word or regular expression). F2 renames a variable, function or class everywhere it is used.
@@ -60,7 +61,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - PyIDE checks this repository's latest GitHub Release when it starts. When a newer version exists, an
   amber **Update** button appears in the toolbar. One click downloads the new installer, closes PyIDE and
   opens the installer, which upgrades the app in place. Settings and files are kept.
-- To publish an update: `git tag v1.5.2 && git push origin v1.5.2`. GitHub builds the installer and attaches it.
+- To publish an update: `git tag v1.5.3 && git push origin v1.5.3`. GitHub builds the installer and attaches it.
 
 ## Editor
 
