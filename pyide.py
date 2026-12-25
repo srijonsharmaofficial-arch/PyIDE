@@ -34,7 +34,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -3286,13 +3286,16 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.5.2": (
+        "\u2022  PyIDE now looks for new versions by itself while it stays open, so the Update button appears without a manual check\n"
+        "\u2022  Windows: the update installs quietly and does not ask the same questions again; PyIDE restarts when it is done\n"
+        "\u2022  macOS and Linux: the Update button installs the new version by itself and restarts"),
     "1.5.1": (
         "\u2022  Outline and TODO list panel (Ctrl+Shift+L), tests runner (F7), Git panel (Ctrl+Shift+G)\n"
         "\u2022  Split view (Ctrl+\\) and a minimap. Green and orange bars in the gutter show lines changed since the last commit\n"
         "\u2022  Run history (Run menu)\n"
         "\u2022  Installers for macOS and Linux (disk image, .deb and an install script)\n"
-        "\u2022  Works better on Mac and Linux: Cmd shortcuts, Python detection, pip help for system Python\n"
-        "\u2022  The Update button now installs updates by itself on macOS and Linux too"),
+        "\u2022  Works better on Mac and Linux: Cmd shortcuts, Python detection, pip help for system Python"),
     "1.5.0": (
         "\u2022  Projects: open a folder (Ctrl+Shift+O) and browse it in a sidebar (Ctrl+B). Quick open: Ctrl+P\n"
         "\u2022  Search in all files (Ctrl+Shift+F) and rename a name everywhere (F2)\n"
