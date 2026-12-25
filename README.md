@@ -12,8 +12,11 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
-## What is new in 1.5.3, 1.5.2, 1.5.1 and 1.5.0
+## What is new in 1.5.6, 1.5.5, 1.5.4, 1.5.3, 1.5.2, 1.5.1 and 1.5.0
 
+- **1.5.6:** Go to matching bracket (Ctrl+Shift+M), Save all, Close all tabs.
+- **1.5.5:** Lines tools: sort, remove duplicates, join, trim trailing spaces.
+- **1.5.4:** Reopen closed tab (Ctrl+Shift+T), Close other tabs, Copy file path.
 - **1.5.3:** 9 new themes (17 in all) and a **theme editor with colour pickers**: View > Theme > Theme editor. No code needed.
 - **1.5.2:** automatic update checks while PyIDE is open, quiet updates on Windows, and one-click updates on macOS and Linux.
 - **Projects.** Open a folder (Ctrl+Shift+O) and browse it in a sidebar (Ctrl+B). Ctrl+P opens any file by typing part of its name. Right-click the sidebar to create, rename or delete files. One file can be the project's main file (Project menu).
@@ -61,7 +64,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - PyIDE checks this repository's latest GitHub Release when it starts. When a newer version exists, an
   amber **Update** button appears in the toolbar. One click downloads the new installer, closes PyIDE and
   opens the installer, which upgrades the app in place. Settings and files are kept.
-- To publish an update: `git tag v1.5.3 && git push origin v1.5.3`. GitHub builds the installer and attaches it.
+- To publish an update: `git tag v1.5.6 && git push origin v1.5.6`. GitHub builds the installer and attaches it.
 
 ## Editor
 
@@ -228,3 +231,13 @@ edit `BUNDLED_PYTHON` in `.github/workflows/release.yml`.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Releasing several versions
+
+The `releases/` folder keeps the source of each version (`pyide-1.5.4.py`, ...). When you push a tag such as `v1.5.4`, GitHub builds that exact file, so one commit can hold many versions and you can release them one by one:
+
+    git tag v1.5.4 && git push origin v1.5.4
+    git tag v1.5.5 && git push origin v1.5.5
+    git tag v1.5.6 && git push origin v1.5.6
+
+The highest tag becomes the "Latest" release, whatever order the builds finish in. For the next version, copy `pyide.py` to `releases/pyide-X.Y.Z.py` before tagging.

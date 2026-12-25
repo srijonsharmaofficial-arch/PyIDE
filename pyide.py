@@ -1,3 +1,13 @@
+#!/usr/bin/env python3
+"""PyIDE - a small desktop Python IDE.
+
+Runs your code with the real Python interpreter and shows the real traceback
+(IndentationError, SyntaxError, TypeError ...) in the output pane, like a
+terminal does. Syntax errors are also underlined in the editor while you type.
+
+Run:   python pyide.py [file.py]
+Needs: Python 3.8+ (Tkinter ships with the python.org installers).
+"""
 import ast
 import bisect
 import builtins
@@ -31,11 +41,12 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, simpledialog
 from tkinter import font as tkfont
 
-import datetime, functools, itertools, json, math, random, statistics, string
+# Imported here so the packaged .exe includes them; static_check() looks inside these modules.
+import datetime, functools, itertools, json, math, random, statistics, string  # noqa: E401
 
 APP = "PyIDE"
-APP_VERSION = "1.5.3"
-GITHUB_REPO = ""
+APP_VERSION = "1.5.6"      # the build scripts stamp the real release version in here
+GITHUB_REPO = ""           # "owner/name" of your GitHub repo; stamped in by the build (enables update checks)
 
 THEME_DARK = dict(
     bg="#181a20", chrome="#1e2128", panel="#262a33", line="#2c313b", term="#13151a",
@@ -86,6 +97,7 @@ SYN_LONG = {v: k for k, v in SYN_ALIASES.items()}
 
 
 class Col(str):
+    """A colour that remembers which theme key it came from, so widgets can be re-coloured live."""
     key = ""
 
 
@@ -96,6 +108,7 @@ def _mk(key, value):
 
 
 def norm_hex(s):
+    """'#abc' or '#aabbcc' -> '#aabbcc'. Anything else -> None."""
     if not isinstance(s, str):
         return None
     m = re.fullmatch(r"#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})", s.strip())
@@ -117,6 +130,7 @@ def _hexs(rgb):
 
 
 def mix(a, b, t):
+    """Blend colour a towards colour b by t (0 = a, 1 = b)."""
     return _hexs([x + (y - x) * t for x, y in zip(_rgb(a), _rgb(b))])
 
 
@@ -134,6 +148,7 @@ def contrast(a, b):
 
 
 def derive(core, syn):
+    """Build a full palette from the 13 core colours (and the syntax colours)."""
     bg, chrome, text = core["bg"], core["chrome"], core["text"]
     err, accent, amber, run = core["err"], core["accent"], core["amber"], core["run"]
     dim, term, sel = core["dim"], core["term"], core["sel"]
@@ -259,6 +274,7 @@ BUILTIN_ORDER = ("Dark", "Light", "Midnight", "Dracula", "Nord", "Monokai", "Sol
 
 
 def builtin_theme(name):
+    """-> (kind, colours, syntax) of a built-in theme."""
     if name == "Dark":
         return "dark", dict(THEME_DARK), dict(SYN_DARK)
     if name == "Light":
@@ -272,6 +288,8 @@ def themes_dir():
 
 
 def parse_theme(data, fallback_name="Custom"):
+    """Turn the contents of a theme file into a palette.
+    -> (name, kind, colours, syntax, warnings). Raises ValueError when the file is unusable."""
     warns = []
     if not isinstance(data, dict):
         raise ValueError("the file must contain one JSON object, like { \"name\": ... }")
@@ -325,6 +343,8 @@ def parse_theme(data, fallback_name="Custom"):
 
 
 def load_custom_themes():
+    """Read every *.json in the themes folder.
+    -> ({name: {kind, colors, syn, path, warnings}}, [(file name, message)])"""
     out, problems = {}, []
     folder = themes_dir()
     try:
@@ -354,6 +374,7 @@ def load_custom_themes():
 
 
 def list_themes():
+    """-> [(name, kind, path or None)] built-in first, then your own."""
     rows = [(n, builtin_theme(n)[0], None) for n in BUILTIN_ORDER]
     customs, _ = load_custom_themes()
     rows += [(n, v["kind"], v["path"]) for n, v in customs.items()]
@@ -361,6 +382,7 @@ def list_themes():
 
 
 def resolve_theme(name):
+    """-> (name, kind, colours, syntax, path). Unknown names give the Dark theme."""
     low = str(name or "").strip().lower()
     for b in BUILTIN_ORDER:
         if b.lower() == low:
@@ -375,6 +397,7 @@ def resolve_theme(name):
 
 
 def apply_theme(name):
+    """Make `name` the active palette. Returns the name that was really applied."""
     canon, kind, colors, syn, path = resolve_theme(name)
     for k in THEME_DARK:
         C[k] = _mk(k, colors.get(k, THEME_DARK[k]))
@@ -394,6 +417,7 @@ SYN_LABELS = (("k", "Keywords (if, def, return)"), ("k2", "Built-in names and co
 
 
 def apply_palette(name, kind, core, syn):
+    """Make an unsaved palette (13 core colours + 10 syntax colours) the active one, for live preview."""
     colors = derive(core, syn)
     for k in THEME_DARK:
         C[k] = _mk(k, colors.get(k, THEME_DARK[k]))
@@ -403,6 +427,7 @@ def apply_palette(name, kind, core, syn):
 
 
 def theme_values(name):
+    """(kind, {13 core colours}, {10 syntax colours}, path or None) of a theme, as plain text colours."""
     _n, kind, colors, syn, path = resolve_theme(name)
     return (kind, {k: str(colors.get(k, THEME_DARK[k])) for k in CORE_KEYS},
             {k: str(syn.get(k, SYN_DARK[k])) for k in SYN_KEYS}, path)
@@ -424,6 +449,7 @@ def new_theme_path(folder, name):
 
 
 def theme_template(name, kind):
+    """Text of a new theme file, starting from the colours that are active now."""
     data = {
         "name": name,
         "base": kind,
@@ -437,6 +463,7 @@ _COL_ALIAS = {"bg": "background", "fg": "foreground", "bd": "borderwidth"}
 
 
 def _install_hooks():
+    """Remember which theme colour every widget option uses, so the theme can change while the app runs."""
     Misc = getattr(tk, "Misc", None)
     if Misc is None or getattr(Misc, "_pyide_hooked", False) or not hasattr(tk, "_cnfmerge"):
         return
@@ -511,6 +538,7 @@ def _install_hooks():
 _install_hooks()
 apply_theme("Dark")
 
+# The PyIDE logo (PNG, base64) so the app stays a single file.
 LOGO_128 = (
     "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAn6ElEQVR42u2de5Rld1XnP/v3O+e+6tFV1a90+pEHIZ0XUZOQAZcB"
     "QSCQURgV1iDOoKPOUmCcWT5QR2cc3zroOLNwEBgBBUHjIGp0jWMgECEwOhNAEEJokk46/Uw/63mf55zfnj/O455z7r1Vle6qdHVT"
@@ -675,6 +703,7 @@ LOGO_28 = (
     "neJ7WH37tWn4YrZ8/gSg/wV44R5LAVNdRgAAAABJRU5ErkJggg=="
 )
 
+# ------------------------------------------------------------------ syntax highlighting
 KW1 = set("as assert async await break continue del elif else except finally for from global "
           "if import nonlocal pass raise return try while with yield".split())
 KW2 = set("def class lambda and or not is in True False None".split())
@@ -727,6 +756,7 @@ def tokenize(src):
 
 
 def check_syntax(src):
+    """Compile only (nothing is executed). Returns a dict for the first syntax error."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
@@ -742,6 +772,11 @@ def check_syntax(src):
     return None
 
 
+# ------------------------------------------------------------------ static checks (nothing is executed)
+# Finds mistakes that Python would only report when the line runs: wrong number of arguments,
+# misspelled names, str + int, len(5), "x" > 3, for i in len(x), module.typo, ...
+# It is deliberately cautious: a name's type is only trusted when that name is assigned exactly
+# once in the whole file, so correct programs are not flagged.
 SAFE_MODULES = {m.__name__: m for m in (math, random, string, time, json, re, datetime, collections, itertools,
                                         functools, statistics, operator)}
 SAMPLES = {"int": 3, "float": 2.5, "str": "ab", "bool": True, "NoneType": None, "list": [], "tuple": (),
@@ -810,6 +845,7 @@ def _names_list(names):
 
 
 def _arity_error(label, P, call, builtin):
+    """Same wording Python uses, or None when the call is fine (or can't be judged)."""
     if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
         return None
     npos, kws = len(call.args), [k.arg for k in call.keywords]
@@ -842,7 +878,7 @@ class _Static:
     def __init__(self, src, tree, modules=True):
         self.lines = src.split("\n")
         self.tree = tree
-        self.modules = modules
+        self.modules = modules      # trust stdlib introspection (only when the user's Python = ours)
         self.out = []
         self.counts = collections.Counter()
         self.defs, self.parents, self.bind_scope = {}, {}, {}
@@ -859,9 +895,10 @@ class _Static:
         for _ in range(3):
             for a in assigns:
                 t = self.etype(a.value)
-                if t and t != "NoneType":
+                if t and t != "NoneType":       # `x = None` is usually a placeholder filled in elsewhere
                     self.types[a.targets[0].id] = t
 
+    # ---- bindings (every name remembers the scope it was bound in)
     SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.Module)
 
     def scope_of(self, node):
@@ -871,6 +908,7 @@ class _Static:
         return p
 
     def visible(self, bound_scope, use):
+        """Is a name bound in bound_scope the one that `use` refers to?"""
         s, first = self.scope_of(use), True
         while s is not None:
             if s is bound_scope:
@@ -918,7 +956,7 @@ class _Static:
             f = node.func
             if (isinstance(f, ast.Name) and f.id in ("exec", "globals")) or (
                     isinstance(f, ast.Attribute) and f.attr == "_convert_"):
-                self.dynamic = True
+                self.dynamic = True     # names may be created at run time: stay quiet
         else:
             kind = type(node).__name__
             if kind in ("MatchAs", "MatchStar") and getattr(node, "name", None):
@@ -931,6 +969,7 @@ class _Static:
     def builtin_ok(self, name):
         return self.counts.get(name, 0) == 0 and name in BUILTIN_NAMES and not self.dynamic
 
+    # ---- types of simple expressions
     def etype(self, n):
         if isinstance(n, ast.Constant):
             nm = type(n.value).__name__
@@ -967,13 +1006,14 @@ class _Static:
             return RETURNS.get(n.func.id)
         return None
 
+    # ---- reporting (ast offsets are UTF-8 bytes; the editor counts characters)
     def _col(self, lineno, off):
         line = self.lines[lineno - 1] if 0 < lineno <= len(self.lines) else ""
         return len(line.encode("utf-8")[:off].decode("utf-8", "ignore"))
 
     def in_old_fstring(self, node):
         if sys.version_info >= (3, 12):
-            return False
+            return False        # before 3.12 positions inside f-strings are unreliable
         p = self.parents.get(node)
         while p is not None:
             if isinstance(p, ast.JoinedStr):
@@ -987,7 +1027,7 @@ class _Static:
         l1, l2 = node.lineno, getattr(node, "end_lineno", node.lineno)
         c1 = self._col(l1, node.col_offset) + 1
         c2 = self._col(l2, getattr(node, "end_col_offset", node.col_offset + 1)) + 1
-        if attr:
+        if attr:                                    # underline only the attribute name
             l1, c1 = l2, c2 - len(attr)
         self.out.append(dict(name=name, msg=msg, line=l1, col=c1, end_line=l2, end_col=c2))
 
@@ -995,6 +1035,7 @@ class _Static:
         m = difflib.get_close_matches(word, [p for p in pool if not p.startswith("__")], 1, 0.75)
         return f". Did you mean: '{m[0]}'?" if m else ""
 
+    # ---- the checks
     def run(self):
         for node in ast.walk(self.tree):
             try:
@@ -1028,6 +1069,7 @@ class _Static:
         self.report(n, "NameError", f"name '{n.id}' is not defined" + self.dym(n.id, self.bound | BUILTIN_NAMES))
 
     def callee(self, f):
+        """-> (label, _Params, is_builtin) for calls we can judge, else None."""
         if isinstance(f, ast.Name):
             n, c = f.id, self.counts.get(f.id, 0)
             if c == 1 and n in self.defs:
@@ -1076,7 +1118,7 @@ class _Static:
                     except TypeError as e:
                         self.report(call.args[0], "TypeError", str(e))
                     except Exception:
-                        pass
+                        pass            # e.g. int("ab") is a ValueError, which depends on the value
             elif f.id == "range" and plain:
                 for a in call.args:
                     t = self.etype(a)
@@ -1130,7 +1172,7 @@ class _Static:
             return
         vt = self.etype(n.value)
         sl = n.slice
-        if hasattr(ast, "Index") and isinstance(sl, getattr(ast, "Index")):
+        if hasattr(ast, "Index") and isinstance(sl, getattr(ast, "Index")):   # Python 3.8
             sl = sl.value
         if vt in ("int", "float", "bool", "NoneType", "set"):
             try:
@@ -1154,6 +1196,7 @@ class _Static:
 
 
 def static_check(src, modules=True):
+    """List of problems found without running anything. Never raises."""
     try:
         tree = ast.parse(src)
         return _Static(src, tree, modules).run()
@@ -1161,6 +1204,7 @@ def static_check(src, modules=True):
         return []
 
 
+# ------------------------------------------------------------------ plain-language explanations
 EXPLAIN_RULES = [
     (r"IndentationError: expected an indented block after (.+?) on line (\d+)",
      "After a line that ends with ':' ({0}, line {1}) Python needs the next line pushed in (indented). "
@@ -1303,6 +1347,7 @@ EXPLAIN_RULES = [
 
 
 def explain(d):
+    """(why, how) in plain words for a problem dict."""
     text = f"{d['name']}: {d['msg']}"
     for rx, why, how in EXPLAIN_RULES:
         m = re.match(rx, text, re.S)
@@ -1316,6 +1361,7 @@ def explain(d):
             "Read the message above. The highlighted line is where it happened.")
 
 
+# ------------------------------------------------------------------ one-click fixes
 STD_IMPORTS = {"math", "random", "os", "sys", "json", "re", "time", "datetime", "string", "collections",
                "itertools", "functools", "statistics", "operator", "copy", "csv"}
 
@@ -1331,6 +1377,7 @@ def to_offset(src, line, col0, starts=None):
 
 
 def apply_edits(src, edits):
+    """edits: (start, end, replacement) offsets into src; applied back to front."""
     for a, b, t in sorted(edits, key=lambda e: e[0], reverse=True):
         src = src[:a] + t + src[b:]
     return src
@@ -1341,6 +1388,7 @@ def _indent_of(line):
 
 
 def _code_end(line):
+    """Index just after the last code character, ignoring a trailing # comment."""
     q, i = None, 0
     while i < len(line):
         c = line[i]
@@ -1407,6 +1455,7 @@ def _import_pos(src):
 
 
 def make_fix(src, d):
+    """A dict {desc, edits} that repairs the problem, or None. Never raises."""
     try:
         return _make_fix(src, d)
     except Exception:
@@ -1432,6 +1481,7 @@ def _make_fix(src, d):
         pkg = pip_package(m.group(1)) if m else None
         return {"desc": f"install '{pkg}' with pip", "edits": [], "pip": pkg} if pkg else None
 
+    # ---------- syntax and indentation
     if name in ("SyntaxError", "IndentationError", "TabError"):
         if msg == "expected ':'":
             end = off(ln, _code_end(L))
@@ -1487,6 +1537,7 @@ def _make_fix(src, d):
                 return _fx("change '=' to '=='", [(span[0] + pos[0], span[0] + pos[0] + 1, "==")])
         return None
 
+    # ---------- names and attributes
     def word_at(word, prefix=""):
         if span and src[span[0]:span[1]] == word:
             return span[0]
@@ -1514,6 +1565,7 @@ def _make_fix(src, d):
                 return _fx(f"change '{bad}' to '{good}'", [(a, a + len(bad), good)])
         return None
 
+    # ---------- type mistakes (need the exact expression)
     if name == "TypeError" and span:
         tree = ast.parse(src)
 
@@ -1577,6 +1629,9 @@ def _char_col(lines, lineno, byte_off):
     return len(line.encode("utf-8")[:byte_off].decode("utf-8", "ignore"))
 
 
+# ------------------------------------------------------------------ step-by-step recorder
+# Run in a separate Python process (so a runaway loop cannot freeze the IDE). It records, for every
+# line that runs, the line number, the variables and the output so far, and writes them as JSON.
 TRACER_SRC = r'''
 import sys, json, reprlib, types, builtins, traceback, linecache
 script, out_path, inputs_json, display = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -1693,6 +1748,7 @@ with open(out_path, "w", encoding="utf-8") as f:
 '''
 
 
+# ------------------------------------------------------------------ examples
 ISBN_OK = '''def calc_check_digit(digits, length):
     if length == 10:
         total = sum(d * (10 - i) for i, d in enumerate(digits))
@@ -1759,10 +1815,13 @@ def _works(p):
 
 
 def bundled_python():
+    """The Python that the Windows installer ships next to PyIDE.exe."""
     return os.path.join(os.path.dirname(sys.executable), "python", "python.exe")
 
 
 def _registered_pythons():
+    """Pythons that Windows knows about even when they are not on PATH yet (for example one that
+    was installed a moment ago by the PyIDE installer). Newest first."""
     out = []
     if sys.platform != "win32":
         return out
@@ -1808,18 +1867,23 @@ def _registered_pythons():
 
 
 def _mac_stub(p):
+    """Apple's /usr/bin/python3 is only a stub until the developer tools are installed; running it pops up an installer."""
     return (sys.platform == "darwin" and p == "/usr/bin/python3"
             and not os.path.exists("/Library/Developer/CommandLineTools/usr/bin/python3")
             and not os.path.exists("/Applications/Xcode.app"))
 
 
 def find_python():
+    """Which interpreter runs the user's code.
+
+    From source: the one running the IDE. Installed .exe: a Python already on the
+    computer (it has pip and tkinter), otherwise the one bundled by the installer."""
     if not getattr(sys, "frozen", False):
         return sys.executable
     cands = []
     for name in ("python", "python3", "py"):
         p = shutil.which(name)
-        if p and "WindowsApps" not in p and not _mac_stub(p):
+        if p and "WindowsApps" not in p and not _mac_stub(p):   # skip the Microsoft Store / Apple stubs
             cands.append(p)
     cands += _registered_pythons()
     if sys.platform != "win32":
@@ -1848,6 +1912,7 @@ def pump(stream, kind, q, rid):
 
 AC_BASE = set(keyword.kwlist) | {n for n in dir(builtins) if not n.startswith("_")}
 
+# ------------------------------------------------------------------ 1.2 logic: packages, symbols, hints
 PIP_NAMES = {
     "cv2": "opencv-python", "PIL": "pillow", "sklearn": "scikit-learn", "yaml": "pyyaml", "bs4": "beautifulsoup4",
     "dotenv": "python-dotenv", "dateutil": "python-dateutil", "serial": "pyserial", "Crypto": "pycryptodome",
@@ -1865,6 +1930,7 @@ def pip_package(module):
 
 
 def symbols(src):
+    """[(kind, name, line, indent)] for every def and class in the text."""
     out = []
     for i, line in enumerate(src.split("\n"), 1):
         m = re.match(r"([ \t]*)(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)", line)
@@ -1874,6 +1940,7 @@ def symbols(src):
 
 
 def merge_fixes(fixes):
+    """Combine several fixes into one edit list, skipping any that would touch the same text."""
     taken, edits, seen, n = [], [], set(), 0
     for fx in fixes:
         e = fx["edits"]
@@ -1893,6 +1960,7 @@ KW_SET = set(keyword.kwlist)
 
 
 def call_context(before):
+    """The call the caret is inside: (callee name, index of the argument being typed), or None."""
     stack, i, n = [], 0, len(before)
     while i < n:
         c = before[i]
@@ -1996,6 +2064,7 @@ def _object_params(obj):
 
 
 def signature_for(callee, src):
+    """(callee, [parameter text]) for a function defined in the file, a built-in, or a safe module's function."""
     if "." not in callee:
         m = re.search(r"(?m)^[ \t]*(?:async\s+)?def\s+%s\s*\(" % re.escape(callee), src)
         if m:
@@ -2028,6 +2097,7 @@ def active_param(params, idx):
     return real[-1] if params[real[-1]].startswith("*") else None
 
 
+# ------------------------------------------------------------------ 1.4 logic: line editing, support, recovery
 _DOC_N = itertools.count(1)
 
 
@@ -2042,6 +2112,7 @@ def _join_lines(lines, trail):
 
 
 def move_block(src, la, lb, d):
+    """Move lines la..lb (1-based, inclusive) up (d < 0) or down. -> (new_src, la, lb) or None."""
     lines, trail = _split_lines(src)
     n = len(lines)
     la, lb = max(1, la), min(n, lb)
@@ -2058,7 +2129,68 @@ def move_block(src, la, lb, d):
     return _join_lines(lines, trail), la + 1, lb + 1
 
 
+def _range_or_all(src, la, lb, whole):
+    lines, trail = _split_lines(src)
+    n = len(lines)
+    if whole:
+        la, lb = 1, n
+    la, lb = max(1, la), min(n, lb)
+    return lines, trail, la, lb
+
+
+def sort_block(src, la, lb, rev=False, whole=False):
+    """Sort lines la..lb (A to Z, ignoring case). -> (new_src, la, lb) or None."""
+    lines, trail, la, lb = _range_or_all(src, la, lb, whole)
+    if la >= lb:
+        return None
+    seg = sorted(lines[la - 1:lb], key=lambda x: (x.lower(), x), reverse=rev)
+    if seg == lines[la - 1:lb]:
+        return None
+    lines[la - 1:lb] = seg
+    return _join_lines(lines, trail), la, lb
+
+
+def unique_block(src, la, lb, whole=False):
+    """Drop repeated lines (blank lines are kept). -> (new_src, la, new last line) or None."""
+    lines, trail, la, lb = _range_or_all(src, la, lb, whole)
+    if la > lb:
+        return None
+    seen, seg = set(), []
+    for x in lines[la - 1:lb]:
+        if x.strip() and x in seen:
+            continue
+        seen.add(x)
+        seg.append(x)
+    if len(seg) == lb - la + 1:
+        return None
+    lines[la - 1:lb] = seg
+    return _join_lines(lines, trail), la, max(la, la + len(seg) - 1)
+
+
+def join_block(src, la, lb, whole=False):
+    """Join lines la..lb into one line separated by single spaces. -> (new_src, la, la) or None."""
+    lines, trail, la, lb = _range_or_all(src, la, lb, whole)
+    if lb <= la:
+        lb = min(la + 1, len(lines))
+    if lb <= la:
+        return None
+    parts = [lines[la - 1].rstrip()] + [x.strip() for x in lines[la:lb]]
+    lines[la - 1:lb] = [" ".join(p for p in parts if p)]
+    return _join_lines(lines, trail), la, la
+
+
+def trim_block(src, la, lb, whole=False):
+    """Remove spaces and tabs at the end of lines. -> (new_src, la, lb) or None."""
+    lines, trail, la, lb = _range_or_all(src, la, lb, whole)
+    new = [x.rstrip(" \t") for x in lines[la - 1:lb]]
+    if new == lines[la - 1:lb]:
+        return None
+    lines[la - 1:lb] = new
+    return _join_lines(lines, trail), la, lb
+
+
 def duplicate_block(src, la, lb):
+    """Copy lines la..lb just below themselves. -> (new_src, first, last line of the copy)."""
     lines, trail = _split_lines(src)
     n = len(lines)
     la, lb = max(1, la), min(n, lb)
@@ -2070,6 +2202,7 @@ def duplicate_block(src, la, lb):
 
 
 def delete_block(src, la, lb):
+    """Remove lines la..lb. -> (new_src, line the cursor goes to, same)."""
     lines, trail = _split_lines(src)
     n = len(lines)
     la, lb = max(1, la), min(n, lb)
@@ -2131,6 +2264,7 @@ def recovery_dir():
 
 
 def write_recovery(items, folder=None):
+    """items = [(key, path or None, text)]. One file each; files of anything not listed are removed."""
     folder = folder or recovery_dir()
     keep = set()
     try:
@@ -2172,6 +2306,7 @@ def clear_recovery(folder=None):
     write_recovery([], folder)
 
 
+# ------------------------------------------------------------------ 1.5 logic: projects, search, rename, lint, format, snippets, explain
 IGNORE_DIRS = {".git", "__pycache__", ".venv", "venv", "env", "node_modules", ".idea", ".vscode", "build", "dist",
                ".mypy_cache", ".pytest_cache", "site-packages", ".tox", ".ruff_cache"}
 BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".7z", ".exe", ".dll",
@@ -2184,6 +2319,7 @@ def _skip_dir(name):
 
 
 def scan_tree(root, expanded):
+    """Rows for the sidebar: [(path, depth, is_dir)]. Folders come first; only open folders are listed."""
     rows = []
 
     def walk(folder, depth):
@@ -2211,6 +2347,7 @@ def scan_tree(root, expanded):
 
 
 def project_files(root, limit=5000):
+    """Relative paths of every text-like file in the project (for Quick open)."""
     out = []
     for folder, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not _skip_dir(d))
@@ -2224,6 +2361,7 @@ def project_files(root, limit=5000):
 
 
 def fuzzy_score(q, s):
+    """Lower is better; None when the letters of q do not appear in order in s."""
     q, sl = q.lower(), s.lower()
     pos, score = -1, 0.0
     for ch in q:
@@ -2251,6 +2389,7 @@ def fuzzy_filter(q, items, limit=80):
 
 
 def search_project(root, query, case=False, regex=False, whole=False, max_results=400, max_files=4000):
+    """-> ([(relative path, line, text)], truncated). Raises ValueError for a bad regular expression."""
     if not query:
         return [], False
     pat = query if regex else re.escape(query)
@@ -2286,6 +2425,7 @@ def valid_name(s):
 
 
 def rename_in_source(src, old, new, include_attrs=True):
+    """Rename every identifier `old` (never inside strings or comments). -> (new_src, count)."""
     import io
     import tokenize
     if not valid_name(new) or old == new:
@@ -2309,6 +2449,8 @@ def rename_in_source(src, old, new, include_attrs=True):
 
 
 def lint_source(src):
+    """Unused imports and unused local variables, found without running anything.
+    -> [dict(kind, line, col, end_col, name, msg)] sorted by position."""
     try:
         tree = ast.parse(src)
     except (SyntaxError, ValueError, RecursionError):
@@ -2322,7 +2464,7 @@ def lint_source(src):
                 if isinstance(c, ast.Constant) and isinstance(c.value, str):
                     used.add(c.value)
         elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 80:
-            if re.fullmatch(r"[A-Za-z_][\w.\[\], ]*", n.value):
+            if re.fullmatch(r"[A-Za-z_][\w.\[\], ]*", n.value):     # names inside string annotations
                 used.update(re.findall(r"[A-Za-z_]\w*", n.value))
     out = []
     lines = src.split("\n")
@@ -2386,6 +2528,7 @@ def lint_source(src):
 
 
 def remove_unused_imports(src):
+    """Delete unused imports (whole lines, or just the unused names). Returns the new source."""
     bad = {(d["line"], d["name"]) for d in lint_source(src) if d["kind"] == "import"}
     if not bad:
         return src
@@ -2407,7 +2550,7 @@ def remove_unused_imports(src):
             continue
         first, last = n.lineno - 1, n.end_lineno - 1
         if lines[first][:n.col_offset].strip() or lines[last][n.end_col_offset:].strip().lstrip(";").strip():
-            continue
+            continue                                  # shares its line with other code: leave it alone
         indent = lines[first][:n.col_offset]
         keep = [a for a in n.names if a not in dead]
         if not keep:
@@ -2430,6 +2573,8 @@ def remove_unused_imports(src):
 
 
 def format_source(src):
+    """Tidy the layout of Python code without changing what it does.
+    -> (new_source, status) with status "ok", "syntax" (code has an error) or "unsafe" (left alone)."""
     import io
     import tokenize
     text = src.replace("\r\n", "\n")
@@ -2445,7 +2590,7 @@ def format_source(src):
 
     def off(pos):
         return starts[pos[0] - 1] + pos[1]
-    edits = []
+    edits = []                                    # (start offset, end offset, replacement)
     depth = 0
     skip_types = (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
     logical = []
@@ -2503,7 +2648,7 @@ def format_source(src):
                 prot.update(range(tok.start[0], tok.end[0] + 1))
     except (tokenize.TokenError, IndentationError, SyntaxError):
         return src, "unsafe"
-    res = []
+    res = []                                       # (text, inside a multi-line string)
     for i, line in enumerate(out.split("\n")):
         p = (i + 1) in prot
         if not p:
@@ -2573,6 +2718,7 @@ SNIPPETS = {
 
 
 def parse_snippet(body, indent=""):
+    """-> (text, stops): the text to insert and [(start, end)] offsets of the places to fill in, in Tab order."""
     out, stops, last = [], {}, 0
     for m in re.finditer(r"\$\{(\d+):([^}]*)\}|\$\{(\d+)\}|\$(\d+)", body):
         out.append(body[last:m.start()])
@@ -2585,6 +2731,7 @@ def parse_snippet(body, indent=""):
         last = m.end()
     out.append(body[last:])
     text = "".join(out).replace("\n", "\n" + indent)
+    # offsets above were measured after adding the indent for each earlier newline
     order = sorted(k for k in stops if k != 0) + ([0] if 0 in stops else [])
     res = [stops[k] for k in order]
     if 0 not in stops:
@@ -2593,6 +2740,7 @@ def parse_snippet(body, indent=""):
 
 
 def load_snippets():
+    """Built-in snippets plus the ones in snippets.json next to the settings file."""
     snips = {k: v[0] for k, v in SNIPPETS.items()}
     desc = {k: v[1] for k, v in SNIPPETS.items()}
     try:
@@ -2619,6 +2767,7 @@ _AUG = {ast.Add: "Adds {v} to", ast.Sub: "Subtracts {v} from", ast.Mult: "Multip
 
 
 def explain_source(src, la=None, lb=None, limit=400):
+    """Plain-language, line-by-line description of Python code. -> [(line, depth, text)]; [] for broken code."""
     try:
         tree = ast.parse(src)
     except (SyntaxError, ValueError, RecursionError):
@@ -2821,6 +2970,7 @@ def explain_source(src, la=None, lb=None, limit=400):
 
 
 def parse_pip_list(text):
+    """Output of `pip list --format=json` -> [(name, version)] sorted by name."""
     try:
         data = json.loads(text)
         return sorted(((d["name"], d["version"]) for d in data), key=lambda x: x[0].lower())
@@ -2829,6 +2979,7 @@ def parse_pip_list(text):
 
 
 def venv_python(root):
+    """The Python inside the project's virtual environment (.venv or venv), or None."""
     for d in (".venv", "venv"):
         for rel in (("Scripts", "python.exe"), ("bin", "python")):
             p = os.path.join(root, d, *rel)
@@ -2855,6 +3006,9 @@ def write_project(root, cfg):
         return False
 
 
+
+
+# ------------------------------------------------------------------ 1.5 runners: debugger and console (run in their own Python)
 DEBUG_SRC = r'''
 import bdb, sys, os, json, socket, reprlib, traceback, types
 
@@ -3051,7 +3205,11 @@ while True:
 '''
 
 
+
+
+# ------------------------------------------------------------------ 1.5 extras logic: outline, todos, tests, git, run history
 def outline_source(src):
+    """[(depth, kind, name, line)] for classes, functions and methods (kind: class, def, method, const)."""
     out = []
     try:
         tree = ast.parse(src)
@@ -3091,6 +3249,7 @@ _TODO = re.compile(r"#\s*(TODO|FIXME|HACK|XXX|BUG|NOTE)\b[:\s\-]*(.*)", re.I)
 
 
 def todo_scan(src):
+    """[(line, TAG, text)] for TODO/FIXME/... comments (only real comments, not text inside strings)."""
     found = []
     try:
         for tok in tokenize_mod.generate_tokens(io.StringIO(src).readline):
@@ -3110,6 +3269,7 @@ def todo_scan(src):
 
 
 def todo_project(root, limit=300):
+    """[(relative path, line, TAG, text)] over the project's Python files."""
     res = []
     for rel in project_files(root, 3000):
         if not rel.lower().endswith((".py", ".pyw")):
@@ -3128,6 +3288,7 @@ def todo_project(root, limit=300):
     return res
 
 
+# ---- tests
 def build_test_cmd(py, use_pytest, target=None):
     if use_pytest:
         cmd = [py, "-m", "pytest", "-v", "--tb=short", "-p", "no:cacheprovider"]
@@ -3149,6 +3310,7 @@ def wants_pytest(root):
 
 
 def parse_test_output(text):
+    """[(name, status)] with status pass/fail/error/skip, from unittest -v or pytest -v output."""
     res = []
     for line in text.splitlines():
         m = re.match(r"^(\w+ \([\w.]+\)).* \.\.\. (ok|FAIL|ERROR|skipped.*|expected failure|unexpected success)\s*$", line)
@@ -3173,6 +3335,7 @@ def test_counts(results):
     return c
 
 
+# ---- git
 _NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -3181,6 +3344,7 @@ def git_available():
 
 
 def git_find(path):
+    """The folder that holds .git, searching upwards from path (a file or folder), or None."""
     p = os.path.abspath(path)
     if os.path.isfile(p):
         p = os.path.dirname(p)
@@ -3195,6 +3359,7 @@ def git_find(path):
 
 
 def run_git(repo, args, timeout=30):
+    """(exit code, output). 127 when git is not installed."""
     try:
         r = subprocess.run(["git"] + list(args), cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            timeout=timeout, creationflags=_NOWIN, stdin=subprocess.DEVNULL,
@@ -3209,6 +3374,7 @@ def run_git(repo, args, timeout=30):
 
 
 def parse_git_status(text):
+    """(branch line, [(x, y, path)]) from `git status --porcelain -b`."""
     branch, rows = "", []
     for line in text.splitlines():
         if line.startswith("## "):
@@ -3231,6 +3397,7 @@ def git_word(x, y):
 
 
 def diff_line_marks(old, new, limit=4000):
+    """Which lines of `new` were added or changed compared with `old`: ({added}, {changed}, {deleted_before})."""
     a, b = old.splitlines(), new.splitlines()
     if len(a) > limit or len(b) > limit:
         return set(), set(), set()
@@ -3245,6 +3412,7 @@ def diff_line_marks(old, new, limit=4000):
     return added, changed, deleted
 
 
+# ------------------------------------------------------------------ settings, versions, welcome guide
 def settings_dir():
     home = os.path.expanduser("~")
     base = os.environ.get("APPDATA")
@@ -3279,6 +3447,8 @@ def save_settings(d):
 
 
 def update_plan(assets, plat, frozen, exe, script, machine, have_pkexec):
+    """How can this copy of PyIDE update itself? `assets` is [(name, url)].
+    Returns {"mode", "name", "url", "app"?, "target"?} or None (then the release page is opened)."""
     by = {n.lower(): (n, u) for n, u in assets}
 
     def pick(pred):
@@ -3313,6 +3483,7 @@ def update_plan(assets, plat, frozen, exe, script, machine, have_pkexec):
 
 
 def installer_args(exe, env):
+    """Command line for the update installer, so it does not ask again: same install mode as the current copy, no wizard."""
     pf = [env.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")]
     low = os.path.normcase(exe or "")
     system_wide = any(p and low.startswith(os.path.normcase(p)) for p in pf)
@@ -3320,6 +3491,7 @@ def installer_args(exe, env):
 
 
 def parse_hashes(text):
+    """{file name: sha256} from sha256sum / shasum output."""
     out = {}
     for line in (text or "").splitlines():
         m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line)
@@ -3337,6 +3509,7 @@ def sha256_file(path):
 
 
 def apply_script_update(new_path, target, current_version):
+    """Replace the program file with a downloaded one. Returns an error text, or None when it worked."""
     try:
         with open(new_path, encoding="utf-8") as f:
             src = f.read()
@@ -3381,6 +3554,18 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.5.6": (
+        "\u2022  Jump to the matching bracket: Ctrl+Shift+M (Edit menu). Works with ( ) [ ] and { }\n"
+        "\u2022  Save all: File \u25B8 Save all (Ctrl+Alt+S) saves every changed file in one go\n"
+        "\u2022  Close all tabs: File \u25B8 Close all tabs"),
+    "1.5.5": (
+        "\u2022  New Edit \u25B8 Lines tools: sort lines A\u2192Z or Z\u2192A, remove duplicate lines, join lines, trim trailing spaces\n"
+        "\u2022  They work on the selected lines, or on the whole file when nothing is selected\n"
+        "\u2022  All of them are also in the command palette (Ctrl+Shift+P)"),
+    "1.5.4": (
+        "\u2022  Reopen a closed tab: File \u25B8 Reopen closed tab (Ctrl+Shift+T). It also remembers where your cursor was\n"
+        "\u2022  Close other tabs: use File \u25B8 Close other tabs to keep only the current file\n"
+        "\u2022  Copy file path: File \u25B8 Copy file path puts the full path of the current file on the clipboard"),
     "1.5.3": (
         "\u2022  9 new themes: Gruvbox Dark, Tokyo Night, One Dark, Catppuccin Mocha, Solarized Dark, Ayu Mirage, GitHub Light, Paper, Catppuccin Latte\n"
         "\u2022  Make your own theme with colour pickers: View \u25B8 Theme \u25B8 Theme editor. No code or files needed\n"
@@ -3451,6 +3636,8 @@ GUIDE = [
      "Find / replace:   Ctrl+F   Ctrl+H\n"
      "Everything:   Ctrl+Shift+P opens the command palette\n"
      "Comment lines:   Ctrl+/        Zoom:   Ctrl + and Ctrl -\n"
+     "Tabs:    Ctrl+Shift+T reopen the last closed tab   Ctrl+Alt+S save all\n"
+     "Brackets:   Ctrl+Shift+M jumps to the matching bracket\n"
      "Jump:   Ctrl+R symbols in this file   F12 or Ctrl+click go to definition   Ctrl+G go to line\n"
      "Lines:   Alt+Up / Alt+Down move   Ctrl+Shift+D duplicate   Ctrl+Shift+K delete\n"
      "Stuck?   The Support button reports a problem for you.\n"
@@ -3475,7 +3662,9 @@ GUIDE = [
 ]
 
 
+# ------------------------------------------------------------------ the app
 class Doc:
+    """One open file (one tab): its own editor widget, undo history and problems."""
     def __init__(self):
         self.key = f"d{next(_DOC_N)}"
         self.text = None
@@ -3493,6 +3682,7 @@ def _doc_attr(name):
 
 
 class IDE:
+    # The code was written for one file, so these always refer to the file in the active tab.
     text = _doc_attr("text")
     path = _doc_attr("path")
     dirty = _doc_attr("dirty")
@@ -3522,10 +3712,10 @@ class IDE:
         self._tab_sig = None
         self.path = None
         self.dirty = False
-        self.diags = []
-        self.shown = None
-        self.same_py = True
-        self.run_diag = None
+        self.diags = []           # live problems found without running the code
+        self.shown = None         # index of the problem shown in the strip
+        self.same_py = True       # does the interpreter that runs user code match the IDE's?
+        self.run_diag = None      # error found in the last run's traceback
         self.proc = None
         self.rid = 0
         self.q = queue.Queue()
@@ -3533,27 +3723,27 @@ class IDE:
         self.out_len = 0
         self.script_name = "main.py"
         self.tmpdir = None
-        self.py = None
+        self.py = None            # found in a background thread (see detect_version)
         self.py_version = ""
         self._hl_job = self._chk_job = None
         self._problem_shown = False
         self._ver = None
         self._ver_shown = False
-        self._upd = None
+        self._upd = None          # result of the update check (set by a thread, read by poll)
         self.update_info = None
-        self._dl = None
-        self._relaunch = None
+        self._dl = None           # progress of an update download
+        self._relaunch = None     # command to start after quitting (self-update)
         self._guide = None
-        self.stepping = False
-        self._tracing = False
+        self.stepping = False     # step-by-step replay is showing
+        self._tracing = False     # a step recording is in progress
         self.trace = None
         self.step_i = 0
         self.step_line = None
         self.step_src = ""
         self._play_job = None
         self._scale_busy = False
-        self.run_src = ""
-        self._diag_src = ""
+        self.run_src = ""        # source text of the last run (its error is valid for this text only)
+        self._diag_src = ""      # source text the live problems were computed from
         self._cur_diag = None
         self._fx_cache = {}
         self._find_open = False
@@ -3657,9 +3847,9 @@ class IDE:
         self.settings["guide_seen"] = True
         self.settings["version"] = APP_VERSION
         save_settings(self.settings)
-        if first:
+        if first:                                         # first launch after installing
             root.after(600, self.show_guide)
-        elif newer and APP_VERSION in WHATS_NEW:
+        elif newer and APP_VERSION in WHATS_NEW:          # first launch after an update
             root.after(600, self.show_whats_new)
         root.after(900, self.offer_recovery)
         root.after(2500, self.check_update)
@@ -3670,6 +3860,7 @@ class IDE:
         if isinstance(pj, str) and os.path.isdir(pj):
             self.open_folder(pj)
 
+    # ---- UI construction
     def build_menu(self):
         m = tk.Menu(self.root)
         f = tk.Menu(m, tearoff=0)
@@ -3679,6 +3870,11 @@ class IDE:
         f.add_command(label="Save As…", accelerator="Ctrl+Shift+S", command=self.save_as)
         self.recent_menu = tk.Menu(f, tearoff=0)
         f.add_cascade(label="Open Recent", menu=self.recent_menu)
+        f.add_command(label="Reopen closed tab", accelerator="Ctrl+Shift+T", command=self.reopen_closed)
+        f.add_command(label="Close other tabs", command=self.close_others)
+        f.add_command(label="Close all tabs", command=self.close_all)
+        f.add_command(label="Save all", accelerator="Ctrl+Alt+S", command=self.save_all)
+        f.add_command(label="Copy file path", command=self.copy_path)
         f.add_separator()
         f.add_command(label="Open folder\u2026", accelerator="Ctrl+Shift+O", command=self.open_folder)
         f.add_command(label="Settings\u2026", accelerator="Ctrl+,", command=self.open_settings)
@@ -3695,6 +3891,14 @@ class IDE:
         ed.add_command(label="Move line down", accelerator="Alt+Down", command=self.move_down)
         ed.add_command(label="Duplicate line", accelerator="Ctrl+Shift+D", command=self.dup_lines)
         ed.add_command(label="Delete line", accelerator="Ctrl+Shift+K", command=self.del_lines)
+        ed.add_command(label="Go to matching bracket", accelerator="Ctrl+Shift+M", command=self.goto_bracket)
+        lt = tk.Menu(ed, tearoff=0)
+        lt.add_command(label="Sort lines A to Z", command=self.sort_lines)
+        lt.add_command(label="Sort lines Z to A", command=lambda: self.sort_lines(True))
+        lt.add_command(label="Remove duplicate lines", command=self.unique_lines)
+        lt.add_command(label="Join lines", command=self.join_lines)
+        lt.add_command(label="Trim trailing spaces", command=self.trim_lines)
+        ed.add_cascade(label="Lines tools", menu=lt)
         ed.add_separator()
         ed.add_command(label="Rename symbol\u2026", accelerator="F2", command=self.rename_symbol)
         ed.add_command(label="Format code", accelerator="Alt+Shift+F", command=self.format_code)
@@ -3842,6 +4046,7 @@ class IDE:
         pw.pack(fill="both", expand=True)
         self.pw = pw
 
+        # editor side
         left = tk.Frame(pw, bg=C["bg"])
         self.left_pane = left
         pw.add(left, stretch="always", minsize=300, width=720)
@@ -3892,6 +4097,7 @@ class IDE:
         self.build_find_bar(left)
         self.build_ac()
 
+        # output side
         right = tk.Frame(pw, bg=C["term"])
         pw.add(right, stretch="always", minsize=260)
         head = tk.Frame(right, bg=C["chrome"])
@@ -4005,10 +4211,12 @@ class IDE:
         r = self.root
         self._both = []
 
+        # Bound on the editors too, because Tk's built-in Text shortcuts
+        # (Ctrl+O opens a line, Ctrl+Enter inserts a newline) would run first.
         def both(seq, fn):
             seqs = [seq]
             if sys.platform == "darwin" and "Control-" in seq:
-                seqs.append(seq.replace("Control-", "Command-"))
+                seqs.append(seq.replace("Control-", "Command-"))     # Cmd works like Ctrl on a Mac
             for sq in seqs:
                 self._both.append((sq, fn))
                 r.bind(sq, lambda e, fn=fn: (fn(), "break")[1])
@@ -4048,6 +4256,9 @@ class IDE:
         both("<Control-o>", self.open_dialog)
         both("<Control-n>", self.new_file)
         both("<Control-w>", self.close_tab)
+        both("<Control-T>", self.reopen_closed)
+        both("<Control-M>", self.goto_bracket)
+        both("<Control-Alt-s>", self.save_all)
         both("<Control-Tab>", lambda: self.cycle_tab(1))
         both("<Control-Shift-Tab>", lambda: self.cycle_tab(-1))
         both("<Control-ISO_Left_Tab>", lambda: self.cycle_tab(-1))
@@ -4087,6 +4298,7 @@ class IDE:
         for seq, fn in self._both:
             t.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
 
+    # ---- tabs (several open files)
     def make_text(self):
         t = tk.Text(self.body, wrap="word" if self.settings.get("wrap") else "none", undo=True, maxundo=-1, autoseparators=True, font=self.font,
                     bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], selectbackground=C["sel"],
@@ -4153,7 +4365,7 @@ class IDE:
         self.exit_step()
         self.ac_hide()
         self.snip_end()
-        if self._hl_job or self._chk_job:
+        if self._hl_job or self._chk_job:            # finish the checks of the file we are leaving
             for job in (self._hl_job, self._chk_job):
                 if job:
                     self.root.after_cancel(job)
@@ -4192,8 +4404,14 @@ class IDE:
             ans = messagebox.askyesnocancel(APP, f"Save changes to {self.doc_name(d)}?")
             if ans is None or (ans and not self.save()):
                 return False
+        if d.path:
+            try:
+                cur = d.text.index("insert")
+            except Exception:
+                cur = "1.0"
+            self._closed = [x for x in getattr(self, "_closed", []) if x[0] != d.path][-19:] + [(d.path, cur)]
         if len(self.docs) == 1:
-            self.new_doc(STARTER)
+            self.new_doc(STARTER)                    # always keep one tab open
         elif d is self.doc:
             i = self.docs.index(d)
             self.switch_to(self.docs[i + 1] if i + 1 < len(self.docs) else self.docs[i - 1])
@@ -4202,6 +4420,68 @@ class IDE:
         self._tab_sig = None
         self.refresh_tabs()
         return True
+
+    def reopen_closed(self, e=None):
+        stack = getattr(self, "_closed", [])
+        while stack:
+            p, cur = stack.pop()
+            if os.path.isfile(p):
+                self.open_path(p)
+                try:
+                    self.text.mark_set("insert", cur)
+                    self.text.see(cur)
+                except Exception:
+                    pass
+                return "break"
+        return "break"
+
+    def goto_bracket(self, e=None):
+        t = self.text
+        self.match_bracket()
+        r = t.tag_ranges("bmatch")
+        pos = []
+        for i in range(0, len(r) - 1, 2):
+            p = t.index(r[i])
+            while t.compare(p, "<", r[i + 1]):
+                pos.append(p)
+                p = t.index(p + "+1c")
+        if len(pos) == 2:
+            here = t.index("insert")
+            at = {here, t.index(here + "-1c")}
+            other = pos[1] if pos[0] in at else pos[0]
+            t.tag_remove("sel", "1.0", "end")
+            t.mark_set("insert", t.index(other + "+1c"))
+            t.see("insert")
+            self.update_cursor()
+            self.match_bracket()
+        return "break"
+
+    def save_all(self, e=None):
+        for d in list(self.docs):
+            if d.dirty:
+                self.switch_to(d)
+                if not self.save():
+                    break
+        return "break"
+
+    def close_all(self):
+        for d in list(self.docs):
+            if not self.close_tab(d):
+                break
+
+    def close_others(self):
+        keep = self.doc
+        for d in list(self.docs):
+            if d is not keep and not self.close_tab(d):
+                break
+
+    def copy_path(self):
+        p = self.doc.path
+        if not p:
+            messagebox.showinfo(APP, "This file has not been saved yet, so it has no path.")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(p)
 
     def maybe_save_all(self):
         for d in list(self.docs):
@@ -4250,6 +4530,7 @@ class IDE:
         self.apply_font()
         self.redraw_lnums()
 
+    # ---- editing behaviour
     def on_return(self, e):
         if self._ac_on:
             self.ac_accept()
@@ -4352,6 +4633,7 @@ class IDE:
             return "break"
         return None
 
+    # ---- find / replace
     def build_find_bar(self, left):
         FB = C["panel"]
         f = self.ui_font
@@ -4475,6 +4757,7 @@ class IDE:
         self.find_changed()
         self.find_count.config(text=f"Replaced {n}")
 
+    # ---- bracket matching
     def match_bracket(self):
         t = self.text
         t.tag_remove("bmatch", "1.0", "end")
@@ -4514,6 +4797,7 @@ class IDE:
             t.tag_add("bmatch", found, found + "+1c")
             t.tag_raise("sel")
 
+    # ---- autocomplete
     def build_ac(self):
         self.ac = tk.Listbox(self.body.master, height=1, bg=C["panel"], fg=C["text"], selectbackground=C["sel"],
                              selectforeground=C["sel_fg"], activestyle="none", bd=0, highlightthickness=1,
@@ -4670,12 +4954,14 @@ class IDE:
             return "break"
         return None
 
+    # ---- command palette
     def open_palette(self, items=None):
         r = self.root
         cmds = [("Run", "F5", self.run), ("Stop", "Shift+F5", self.stop),
                 ("Step through", "F8", self.start_step), ("Save", "Ctrl+S", self.save),
                 ("Save as\u2026", "Ctrl+Shift+S", self.save_as), ("Open file\u2026", "Ctrl+O", self.open_dialog),
-                ("New file", "Ctrl+N", self.new_file), ("Find", "Ctrl+F", self.open_find),
+                ("New file", "Ctrl+N", self.new_file), ("Reopen closed tab", "Ctrl+Shift+T", self.reopen_closed),
+                ("Find", "Ctrl+F", self.open_find),
                 ("Find and replace", "Ctrl+H", lambda: self.open_find(True)),
                 ("Toggle comment", "Ctrl+/", self.toggle_comment),
                 ("Zoom in", "Ctrl++", lambda: self.zoom(1)), ("Zoom out", "Ctrl+-", lambda: self.zoom(-1)),
@@ -4683,6 +4969,11 @@ class IDE:
                 ("Go to definition", "F12", self.goto_definition), ("Fix all problems", "", self.fix_all),
                 ("Support", "", self.open_support), ("Duplicate line", "Ctrl+Shift+D", self.dup_lines),
                 ("Move line up", "Alt+Up", self.move_up), ("Move line down", "Alt+Down", self.move_down),
+                ("Sort lines A to Z", "", self.sort_lines), ("Sort lines Z to A", "", lambda: self.sort_lines(True)),
+                ("Go to matching bracket", "Ctrl+Shift+M", self.goto_bracket), ("Save all", "Ctrl+Alt+S", self.save_all),
+                ("Close all tabs", "", self.close_all), ("Close other tabs", "", self.close_others),
+                ("Remove duplicate lines", "", self.unique_lines), ("Join lines", "", self.join_lines),
+                ("Trim trailing spaces", "", self.trim_lines),
                 ("Delete line", "Ctrl+Shift+K", self.del_lines), ("Go to line\u2026", "Ctrl+G", self.ask_goto_line),
                 ("Word wrap", "", lambda: (self.wrap_var.set(not self.wrap_var.get()), self.toggle_wrap())),
                 ("Copy output", "", self.copy_out),
@@ -4802,6 +5093,7 @@ class IDE:
             t.insert(f"{n}.0", new)
         return "break"
 
+    # ---- change tracking, highlighting, diagnostics
     def on_modified(self, e=None):
         if not self.text.edit_modified():
             return
@@ -4931,7 +5223,9 @@ class IDE:
         n = len(ds)
         self.st_problem.config(text=f"\u2715 {n} problem{'s' if n != 1 else ''}: {d['name']} on line {d['line']}")
 
+    # ---- one-click fixes
     def fix_for(self, d):
+        """A fix for problem d, only while the text is exactly what the problem was found in."""
         if d is None or self.stepping or self._tracing:
             return None
         src = self.get_src()
@@ -4979,6 +5273,7 @@ class IDE:
         self.replace_buffer(old, new)
 
     def replace_buffer(self, old, new):
+        """Swap the editor text for `new` by changing only the part that differs (one undo step)."""
         t = self.text
         n = min(len(old), len(new))
         a = 0
@@ -4994,7 +5289,7 @@ class IDE:
         os_, ns = line_starts(old), line_starts(new)
         i0, i1 = ix(os_, a), ix(os_, len(old) - b)
         mid = new[a:len(new) - b]
-        t.config(autoseparators=False)
+        t.config(autoseparators=False)      # delete + insert = ONE undo step
         t.edit_separator()
         if i1 != i0:
             t.delete(i0, i1)
@@ -5008,6 +5303,7 @@ class IDE:
         self.update_cursor()
 
     def goto_diag(self):
+        """Click on the red strip: jump to the problem, and to the next one on the next click."""
         ds = self.all_diags()
         if not ds:
             return
@@ -5077,6 +5373,7 @@ class IDE:
             i = t.index(f"{i}+1line")
         self.mm_view()
 
+    # ---- files
     def update_title(self):
         name = os.path.basename(self.path) if self.path else "Untitled"
         mark = "\u25CF " if self.dirty else ""
@@ -5167,6 +5464,7 @@ class IDE:
         self.add_recent(p)
         return True
 
+    # ---- running
     def detect_version(self):
         v = ""
         self.py = find_python()
@@ -5188,16 +5486,18 @@ class IDE:
             except Exception:
                 pass
         self.py_version = v
-        self._ver = v or "-"
+        self._ver = v or "-"   # shown by poll(), which runs on the Tk thread
 
     def child_env(self):
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
-        if getattr(sys, "frozen", False):
+        if getattr(sys, "frozen", False):   # don't leak the packaged app's own Python settings into user code
             for k in [k for k in env if k.startswith("_PYI") or k in ("PYTHONHOME", "PYTHONPATH", "_MEIPASS2")]:
                 env.pop(k)
         return env
 
+    # ---- step-by-step run
     def start_step(self):
+        """F8: record the run, then replay it one line at a time. While replaying, F8 = next step."""
         if self.stepping:
             self.step_by(1)
             return
@@ -5253,7 +5553,7 @@ class IDE:
             except subprocess.TimeoutExpired:
                 res = {"fail": "The program ran for more than 25 seconds, so recording was stopped "
                                "(is something waiting or looping forever?)."}
-            except Exception as ex:
+            except Exception as ex:   # noqa
                 res = {"fail": f"Could not record the run: {ex}"}
             self.q.put((rid, "trace", res))
         threading.Thread(target=worker, daemon=True).start()
@@ -5265,7 +5565,7 @@ class IDE:
             messagebox.showerror(APP, res["fail"])
             self.update_problem()
             return
-        if self.doc is not self.trace_doc or self.get_src() != self.step_src:
+        if self.doc is not self.trace_doc or self.get_src() != self.step_src:   # edited or switched while recording
             self.update_problem()
             return
         steps, err = res["steps"], res["error"]
@@ -5427,6 +5727,7 @@ class IDE:
         self.redraw_lnums()
         self.update_problem()
 
+    # ---- welcome guide
     def show_guide(self, page=0):
         if self._guide is not None:
             try:
@@ -5512,18 +5813,22 @@ class IDE:
         repo = f"\nhttps://github.com/{GITHUB_REPO}" if GITHUB_REPO else ""
         messagebox.showinfo(APP, f"PyIDE {APP_VERSION}\nPython: {self.py_version or 'not found'}{repo}")
 
+    # ---- updates
     def update_loop(self):
+        """While PyIDE stays open, look for a new release every 20 minutes."""
         if self._dl is None:
             self.check_update()
         self._upd_last = time.time()
         self.root.after(20 * 60 * 1000, self.update_loop)
 
     def update_on_focus(self, e):
+        """Coming back to the window after 10 minutes also checks (the user may have just published a release)."""
         if e.widget is self.root and time.time() - self._upd_last > 600 and not self.update_info and self._dl is None:
             self._upd_last = time.time()
             self.check_update()
 
     def check_update(self, manual=False):
+        """Ask GitHub for the newest release (in a thread). If it is newer, an Update button appears."""
         if not GITHUB_REPO:
             if manual:
                 messagebox.showinfo(APP, "Update checking is not set up in this build.")
@@ -5542,7 +5847,7 @@ class IDE:
                                    shutil.which("pkexec") is not None and shutil.which("apt-get") is not None)
                 res = {"tag": data.get("tag_name", ""), "url": data.get("html_url", ""),
                        "plan": plan, "assets": dict(assets), "manual": manual}
-            except Exception as ex:
+            except Exception as ex:   # noqa: offline, rate limit, no release yet ...
                 res = {"error": str(ex), "manual": manual}
             self._upd = res
         threading.Thread(target=work, daemon=True).start()
@@ -5612,11 +5917,12 @@ class IDE:
                     if p.returncode != 0:
                         raise RuntimeError("The installation did not finish.\n" + (p.stdout or "")[-300:])
                 st["done"] = True
-            except Exception as ex:
+            except Exception as ex:   # noqa
                 st["error"] = str(ex)
         threading.Thread(target=work, daemon=True).start()
 
     def verify_download(self, r, plan, path):
+        """Compare with the published checksum when the release has one."""
         for hn in (plan["name"] + ".sha256", "SHA256SUMS-linux.txt"):
             url = r.get("assets", {}).get(hn)
             if not url:
@@ -5639,12 +5945,12 @@ class IDE:
                 return
             mode = st["mode"]
             if mode == "win":
-                if not self.maybe_save_all():
+                if not self.maybe_save_all():                     # unsaved files: the user may cancel
                     self.upd_btn.config(state="normal", text=f"\u2191  Update to {tag}")
                     return
                 try:
-                    subprocess.Popen([st["path"]] + installer_args(sys.executable, os.environ))
-                except Exception as ex:
+                    subprocess.Popen([st["path"]] + installer_args(sys.executable, os.environ))   # replaces this version
+                except Exception as ex:   # noqa
                     messagebox.showerror(APP, f"Could not start the installer:\n{ex}")
                     self.upd_btn.config(state="normal", text=f"\u2191  Update to {tag}")
                     return
@@ -5678,6 +5984,7 @@ class IDE:
         else:
             self.upd_btn.config(text=st["note"] or f"Downloading\u2026 {st['pct']}%")
 
+    # ---- recent files and session
     def refresh_recent(self):
         m = self.recent_menu
         m.delete(0, "end")
@@ -5742,6 +6049,8 @@ class IDE:
     def show_whats_new(self):
         messagebox.showinfo(f"What's new in PyIDE {APP_VERSION}", WHATS_NEW[APP_VERSION])
 
+    # ---- theme (restarts the app: the open files come back)
+    # ---- themes
     def theme_sig(self):
         p = CURRENT.get("path")
         if not p:
@@ -5765,6 +6074,7 @@ class IDE:
             st.map(name, background=[("active", C["scroll_arrow"])])
 
     def retheme(self):
+        """Re-colour every widget from the active palette, without a restart."""
         self.style_ttk()
 
         def lookup(key):
@@ -5918,6 +6228,7 @@ class IDE:
         win.protocol("WM_DELETE_WINDOW", cancel)
         lb.focus_set()
 
+    # ---- 1.5.3: theme editor with colour pickers
     def open_theme_editor(self, start=None):
         if getattr(self, "_te_win", None) is not None:
             try:
@@ -6189,6 +6500,7 @@ class IDE:
         self.show_guide(page=len(GUIDE) - 1)
 
     def watch_theme(self):
+        """Called about once a second: if the active custom theme file changed on disk, apply it."""
         p = CURRENT.get("path")
         if not p:
             return
@@ -6209,6 +6521,7 @@ class IDE:
             note = f" (ignored: {warns[0]})" if warns else ""
             self.st_problem.config(text=f"Theme updated{note}")
 
+    # ---- 1.4: line editing, wrap, output copy, recovery, support
     def line_op(self, fn):
         t = self.text
         la, lb, had = self.sel_lines()
@@ -6226,6 +6539,23 @@ class IDE:
                 t.mark_set("insert", f"{a}.{col}")
             t.see("insert")
         return "break"
+
+    def lines_tool(self, fn):
+        """Run a line tool on the selected lines, or on the whole file when nothing is selected."""
+        had = bool(self.text.tag_ranges("sel"))
+        return self.line_op(lambda s, a, b: fn(s, a, b, whole=not had))
+
+    def sort_lines(self, rev=False):
+        return self.lines_tool(lambda s, a, b, whole: sort_block(s, a, b, rev, whole))
+
+    def unique_lines(self):
+        return self.lines_tool(unique_block)
+
+    def join_lines(self):
+        return self.lines_tool(join_block)
+
+    def trim_lines(self):
+        return self.lines_tool(trim_block)
 
     def move_up(self, e=None):
         return self.line_op(lambda s, a, b: move_block(s, a, b, -1))
@@ -6375,6 +6705,8 @@ class IDE:
         except (OSError, AttributeError):
             messagebox.showinfo(APP, f"Your settings folder:\n\n{folder}")
 
+    # ================================================================ 1.5: project, debugger, console, tools
+    # ---- project sidebar
     def build_sidebar(self):
         fam = self.ui_font.actual("family")
         s = tk.Frame(self.pw, bg=C["chrome"])
@@ -6644,6 +6976,7 @@ class IDE:
                  for rel in project_files(self.project)]
         self.open_palette(items)
 
+    # ---- search in files
     def open_search(self):
         if not self.project:
             self.open_folder()
@@ -6738,6 +7071,7 @@ class IDE:
         if ent.get():
             go()
 
+    # ---- breakpoints and the debugger
     def bp_lines(self, d=None):
         t = (d or self.doc).text
         rng = t.tag_ranges("bp")
@@ -6789,6 +7123,7 @@ class IDE:
         self.run(debug=True)
 
     def dbg_prepare(self, rid):
+        """Open the local port the debugger talks to and return the start of the command line."""
         if self.tmpdir is None:
             self.tmpdir = tempfile.mkdtemp(prefix="pyide_")
         runner = os.path.join(self.tmpdir, "pyide_debug.py")
@@ -7034,6 +7369,7 @@ class IDE:
         self.dbg_btns_state()
         self.show_pane("out")
 
+    # ---- console
     def build_console(self, right):
         cf = tk.Frame(right, bg=C["term"])
         self.con_frame = cf
@@ -7181,6 +7517,7 @@ class IDE:
         self.show_pane("con")
         self.con_send_line(f"globals().update(__import__('runpy').run_path({self.path!r}))")
 
+    # ---- packages and virtual environments
     def side_event(self, kind, payload):
         if kind == "pkg_done":
             token, ok, text = payload
@@ -7189,6 +7526,7 @@ class IDE:
                 cb(ok, text)
 
     def run_tool(self, args, cb, cwd=None):
+        """Run `python -m ...` in the background and call cb(ok, text) on the main thread when it ends."""
         py = self.run_python() or self.py
         if not py:
             cb(False, "Python was not found.")
@@ -7356,6 +7694,7 @@ class IDE:
         ent.focus_set()
         load()
 
+    # ---- smarter code help
     def update_lint_label(self):
         n = len(self.text.tag_ranges("unused")) // 2
         self.st_lint.config(text=f"{n} unused" if n else "")
@@ -7419,7 +7758,7 @@ class IDE:
         if not valid_name(new):
             messagebox.showerror(APP, f"'{new}' is not a valid name.")
             return
-        plan = []
+        plan = []                                    # (kind, doc or path, new source, count)
         seen = set()
         for d in self.docs:
             src = d.text.get("1.0", "end-1c")
@@ -7528,6 +7867,7 @@ class IDE:
                   font=(fam, 10)).pack(side="right")
         win.bind("<Escape>", lambda e: win.destroy())
 
+    # ---- snippets
     def snip_end(self):
         s = self._snip
         if s:
@@ -7591,6 +7931,7 @@ class IDE:
                  for k in sorted(self.snips)]
         self.open_palette(items)
 
+    # ---- settings window
     def open_settings(self):
         if self._settings_win is not None:
             try:
@@ -7727,6 +8068,7 @@ class IDE:
         self.update_title()
         self.refresh_tabs()
 
+    # ================================================================ 1.5 extras: panes, outline, tests, git, split, minimap, history
     def tool_btn(self, parent, text, fn, side="left"):
         b = tk.Label(parent, text=text, bg=C["chrome"], fg=C["dim"], font=self.ui_font, padx=8, cursor="hand2")
         b.pack(side=side)
@@ -7809,6 +8151,7 @@ class IDE:
         for k, lab in self.tabs.items():
             lab.config(fg=C["text"] if k == which else C["dim"])
 
+    # ---- outline and TODO list
     def build_outline(self, f):
         row = tk.Frame(f, bg=C["chrome"], padx=6, pady=3)
         row.pack(fill="x")
@@ -7867,6 +8210,7 @@ class IDE:
             self.open_path(path)
         self.goto_line(line)
 
+    # ---- tests
     def build_tests(self, f):
         row = tk.Frame(f, bg=C["chrome"], padx=6, pady=3)
         row.pack(fill="x")
@@ -8024,6 +8368,7 @@ class IDE:
             self.open_path(p)
             self.goto_line(int(m.group(2)))
 
+    # ---- git
     def git_dir(self):
         if self.project:
             return self.project
@@ -8256,6 +8601,7 @@ class IDE:
             self.git_repo = base
             self.git_op([["init", "-q"]], "init")
 
+    # ---- git marks in the gutter
     def git_marks_update(self):
         self.git_marks = None
         path = self.path
@@ -8292,6 +8638,7 @@ class IDE:
             self.git_marks_update()
             self.redraw_lnums()
 
+    # ---- split view
     def build_split(self):
         f = tk.Frame(self.body, bg=C["bg"])
         head = tk.Frame(f, bg=C["chrome"])
@@ -8363,6 +8710,7 @@ class IDE:
         if d is not None and (d not in self.docs or d is self.doc):
             self.split_close()
 
+    # ---- minimap
     def build_minimap(self):
         c = tk.Canvas(self.body, width=76, bg=C["bg"], highlightthickness=0, bd=0, cursor="hand2")
         self.mm = c
@@ -8435,6 +8783,7 @@ class IDE:
         a, b = self.text.yview()
         self.text.yview_moveto(max(0.0, min(1.0, (e.y - 2) / total - (b - a) / 2)))
 
+    # ---- run history
     def record_run(self, code, secs):
         self.history.append({"name": self.script_name, "path": self.run_doc.path if self.run_doc in self.docs else None,
                              "code": code, "secs": secs, "at": time.strftime("%H:%M:%S")})
@@ -8455,6 +8804,7 @@ class IDE:
             self.open_path(r["path"])
         self.run()
 
+    # ---- go to symbol / definition
     def open_symbols(self):
         items = [("    " * (ind // 4) + f"{kind} {name}", f"line {line}", lambda ln=line: self.goto_line(ln))
                  for kind, name, line, ind in symbols(self.get_src())]
@@ -8489,6 +8839,7 @@ class IDE:
         self.goto_definition()
         return "break"
 
+    # ---- command-line arguments
     def set_args(self):
         ans = simpledialog.askstring(APP, "Command-line arguments for this file (example: data.txt --fast):",
                                      initialvalue=self.doc.args, parent=self.root)
@@ -8506,7 +8857,9 @@ class IDE:
             return None
         return [x[1:-1] if len(x) >= 2 and x[0] == x[-1] and x[0] in "\"'" else x for x in parts]
 
+    # ---- install a missing package
     def py_managed(self, py):
+        """True when this Python is marked 'externally managed' (Debian, Ubuntu, Homebrew ...)."""
         try:
             r = subprocess.run([py, "-c", "import sysconfig,os;print(os.path.exists(os.path.join("
                                           "sysconfig.get_path('stdlib'),'EXTERNALLY-MANAGED')))"],
@@ -8715,6 +9068,7 @@ class IDE:
                     if kind == "err":
                         payload = self.clean_err(payload)
                         if not self.err_buf and payload.startswith('  File "'):
+                            # A syntax error is printed without a header by Python itself.
                             head = "Traceback (most recent call last):\n"
                             self.err_buf = head
                             self.out_write("err", head)
@@ -8742,6 +9096,7 @@ class IDE:
         self.root.after(30, self.poll)
 
     def clean_err(self, s):
+        """Python prints the script's absolute path; show just its name, like main.py."""
         full = os.path.abspath(os.path.join(self.script_dir, self.script_name))
         for p in {full, os.path.realpath(full)}:
             s = s.replace(f'File "{p}"', f'File "{self.script_name}"')
@@ -8782,6 +9137,7 @@ class IDE:
             return None
         return dict(name=name, msg=msg, line=int(mine[-1][1]), col=None)
 
+    # ---- output pane
     def clear_out(self):
         self.out.config(state="normal")
         self.out.delete("1.0", "end")
