@@ -34,7 +34,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -2758,6 +2758,324 @@ def format_source(src):
     return out, "ok"
 
 
+EXERCISES = [
+    {"id": "double", "level": "Beginner", "title": "Double a number",
+     "prompt": "Write a function double(n) that returns the number n multiplied by 2.",
+     "starter": "def double(n):\n    # return the number times 2\n    pass\n",
+     "tests": [["double(4)", 8], ["double(-3)", -6], ["double(0)", 0]],
+     "solution": "def double(n):\n    return n * 2\n",
+     "why": "return sends a value back to the caller. n * 2 multiplies, so double(4) gives back 8."},
+    {"id": "greet", "level": "Beginner", "title": "Greet someone",
+     "prompt": "Write greet(name) that returns the text 'Hello, NAME!' with the real name in it.\nExample: greet('Sam') returns 'Hello, Sam!'",
+     "starter": "def greet(name):\n    pass\n",
+     "tests": [["greet('Sam')", "Hello, Sam!"], ["greet('Ana')", "Hello, Ana!"]],
+     "solution": "def greet(name):\n    return f'Hello, {name}!'\n",
+     "why": "An f-string (f'...') puts the value of name inside the braces. Joining with + also works: 'Hello, ' + name + '!'."},
+    {"id": "iseven", "level": "Beginner", "title": "Even or odd",
+     "prompt": "Write is_even(n) that returns True when n is even and False when it is odd.",
+     "starter": "def is_even(n):\n    pass\n",
+     "tests": [["is_even(4)", True], ["is_even(7)", False], ["is_even(0)", True]],
+     "solution": "def is_even(n):\n    return n % 2 == 0\n",
+     "why": "% gives the remainder after division. An even number has remainder 0 when divided by 2. The comparison itself is already True or False, so we can return it directly."},
+    {"id": "tempf", "level": "Beginner", "title": "Celsius to Fahrenheit",
+     "prompt": "Write celsius_to_f(c) that converts degrees Celsius to Fahrenheit.\nFormula: F = C * 9 / 5 + 32",
+     "starter": "def celsius_to_f(c):\n    pass\n",
+     "tests": [["celsius_to_f(0)", 32], ["celsius_to_f(100)", 212], ["celsius_to_f(-40)", -40]],
+     "solution": "def celsius_to_f(c):\n    return c * 9 / 5 + 32\n",
+     "why": "Python follows the usual maths order: multiply and divide first, then add. The result 32.0 equals 32, so the test passes."},
+    {"id": "sumlist", "level": "Beginner", "title": "Add up a list",
+     "prompt": "Write total(nums) that adds all numbers in the list and returns the sum. Use a for loop (do not use sum()).",
+     "starter": "def total(nums):\n    result = 0\n    # loop over nums and add each one to result\n    return result\n",
+     "tests": [["total([1, 2, 3])", 6], ["total([])", 0], ["total([10, -4])", 6]],
+     "solution": "def total(nums):\n    result = 0\n    for n in nums:\n        result += n\n    return result\n",
+     "why": "Start from 0, then add every item as the loop visits it. For an empty list the loop does nothing and 0 comes back."},
+    {"id": "vowels", "level": "Easy", "title": "Count the vowels",
+     "prompt": "Write count_vowels(text) that returns how many vowels (a, e, i, o, u) the text has. Ignore upper or lower case.",
+     "starter": "def count_vowels(text):\n    pass\n",
+     "tests": [["count_vowels('hello')", 2], ["count_vowels('PYTHON')", 1], ["count_vowels('xyz')", 0]],
+     "solution": "def count_vowels(text):\n    count = 0\n    for ch in text.lower():\n        if ch in 'aeiou':\n            count += 1\n    return count\n",
+     "why": "text.lower() makes every letter small so we only check 5 letters. 'ch in \"aeiou\"' asks whether the letter is one of them."},
+    {"id": "biggest", "level": "Easy", "title": "Find the biggest number",
+     "prompt": "Write biggest(nums) that returns the largest number in a list that has at least one item. Do not use max().",
+     "starter": "def biggest(nums):\n    pass\n",
+     "tests": [["biggest([3, 9, 2])", 9], ["biggest([-5, -2, -8])", -2], ["biggest([7])", 7]],
+     "solution": "def biggest(nums):\n    best = nums[0]\n    for n in nums:\n        if n > best:\n            best = n\n    return best\n",
+     "why": "Start with the first number as the best so far, then replace it whenever a bigger one shows up. Starting from 0 would be wrong for lists of negative numbers."},
+    {"id": "reverse", "level": "Easy", "title": "Reverse a text",
+     "prompt": "Write reverse_text(text) that returns the text backwards. reverse_text('abc') returns 'cba'.",
+     "starter": "def reverse_text(text):\n    pass\n",
+     "tests": [["reverse_text('abc')", "cba"], ["reverse_text('')", ""], ["reverse_text('Python')", "nohtyP"]],
+     "solution": "def reverse_text(text):\n    return text[::-1]\n",
+     "why": "A slice text[start:stop:step] with step -1 walks the text from the end to the start."},
+    {"id": "fizzbuzz", "level": "Easy", "title": "FizzBuzz",
+     "prompt": "Write fizzbuzz(n): return 'FizzBuzz' if n divides by 3 and 5, 'Fizz' if only by 3, 'Buzz' if only by 5, otherwise the number as text (str(n)).",
+     "starter": "def fizzbuzz(n):\n    pass\n",
+     "tests": [["fizzbuzz(15)", "FizzBuzz"], ["fizzbuzz(9)", "Fizz"], ["fizzbuzz(10)", "Buzz"], ["fizzbuzz(7)", "7"]],
+     "solution": "def fizzbuzz(n):\n    if n % 15 == 0:\n        return 'FizzBuzz'\n    if n % 3 == 0:\n        return 'Fizz'\n    if n % 5 == 0:\n        return 'Buzz'\n    return str(n)\n",
+     "why": "Check the most special case (both) first. If you test 3 first, 15 would answer 'Fizz' and never reach 'FizzBuzz'."},
+    {"id": "wordcount", "level": "Easy", "title": "Count the words",
+     "prompt": "Write word_count(text) that returns how many words are in the text. Words are separated by spaces.",
+     "starter": "def word_count(text):\n    pass\n",
+     "tests": [["word_count('one two three')", 3], ["word_count('')", 0], ["word_count('  hi   there ')", 2]],
+     "solution": "def word_count(text):\n    return len(text.split())\n",
+     "why": "split() with no argument cuts the text at any amount of spaces and ignores the empty parts, so len() of the result is the number of words."},
+    {"id": "average", "level": "Easy", "title": "Average of numbers",
+     "prompt": "Write average(nums) that returns the average rounded to 2 decimals. For an empty list return 0.",
+     "starter": "def average(nums):\n    pass\n",
+     "tests": [["average([1, 2, 3, 4])", 2.5], ["average([])", 0], ["average([1, 2])", 1.5], ["average([1, 1, 2])", 1.33]],
+     "solution": "def average(nums):\n    if not nums:\n        return 0\n    return round(sum(nums) / len(nums), 2)\n",
+     "why": "Dividing by len(nums) when it is 0 raises ZeroDivisionError, so handle the empty list first. round(x, 2) keeps 2 decimals."},
+    {"id": "palindrome", "level": "Medium", "title": "Palindrome check",
+     "prompt": "Write is_palindrome(text) that returns True if the text reads the same forwards and backwards. Ignore spaces and upper or lower case.\nExample: 'Never odd or even' is a palindrome.",
+     "starter": "def is_palindrome(text):\n    pass\n",
+     "tests": [["is_palindrome('level')", True], ["is_palindrome('Never odd or even')", True], ["is_palindrome('python')", False]],
+     "solution": "def is_palindrome(text):\n    clean = text.replace(' ', '').lower()\n    return clean == clean[::-1]\n",
+     "why": "First clean the text (no spaces, all small letters), then compare it with its reversed copy."},
+    {"id": "factorial", "level": "Medium", "title": "Factorial",
+     "prompt": "Write factorial(n) that returns n! = 1 * 2 * 3 * ... * n. factorial(0) is 1.",
+     "starter": "def factorial(n):\n    pass\n",
+     "tests": [["factorial(0)", 1], ["factorial(1)", 1], ["factorial(5)", 120], ["factorial(10)", 3628800]],
+     "solution": "def factorial(n):\n    result = 1\n    for i in range(2, n + 1):\n        result *= i\n    return result\n",
+     "why": "range(2, n + 1) gives 2 up to n. Multiply them all together, starting from 1. For 0 and 1 the loop is empty so 1 comes back."},
+    {"id": "unique", "level": "Medium", "title": "Remove duplicates",
+     "prompt": "Write unique(items) that returns a new list without repeated items, keeping the first time each item appears (same order).",
+     "starter": "def unique(items):\n    pass\n",
+     "tests": [["unique([1, 2, 2, 3, 1])", [1, 2, 3]], ["unique([])", []], ["unique(['b', 'a', 'b'])", ["b", "a"]]],
+     "solution": "def unique(items):\n    seen = []\n    for item in items:\n        if item not in seen:\n            seen.append(item)\n    return seen\n",
+     "why": "Keep a list of what you have already seen. Only add an item when it is new. Using set() alone would lose the order."},
+    {"id": "fib", "level": "Medium", "title": "Fibonacci numbers",
+     "prompt": "Write fibonacci(n) that returns a list with the first n Fibonacci numbers: 0, 1, 1, 2, 3, 5, 8 ...\nEach number is the sum of the two before it.",
+     "starter": "def fibonacci(n):\n    pass\n",
+     "tests": [["fibonacci(0)", []], ["fibonacci(1)", [0]], ["fibonacci(7)", [0, 1, 1, 2, 3, 5, 8]]],
+     "solution": "def fibonacci(n):\n    nums = []\n    a, b = 0, 1\n    for _ in range(n):\n        nums.append(a)\n        a, b = b, a + b\n    return nums\n",
+     "why": "Keep two numbers a and b. Save a, then move both forward: the new a is the old b, the new b is the sum. 'a, b = b, a + b' does both in one step."},
+]
+
+PREDICTS = [
+    {"id": "p1", "title": "Order of operations", "code": "print(2 + 3 * 4)", "out": "14",
+     "why": "Multiplication happens before addition: 3 * 4 = 12, then 2 + 12 = 14."},
+    {"id": "p2", "title": "Text times a number", "code": "x = '5'\nprint(x * 3)", "out": "555",
+     "why": "x is text, not a number. Text times 3 repeats the text three times."},
+    {"id": "p3", "title": "Append and length", "code": "nums = [1, 2, 3]\nnums.append(4)\nprint(len(nums))", "out": "4",
+     "why": "append adds one item at the end, so the list has 4 items."},
+    {"id": "p4", "title": "Counting with range", "code": "for i in range(3):\n    print(i)", "out": "0\n1\n2",
+     "why": "range(3) gives 0, 1, 2. It starts at 0 and stops before 3."},
+    {"id": "p5", "title": "Division tricks", "code": "print(10 // 3, 10 % 3)", "out": "3 1",
+     "why": "// is whole-number division (3) and % is the remainder (1). print puts a space between the values."},
+    {"id": "p6", "title": "Two names, one list", "code": "a = [1, 2, 3]\nb = a\nb.append(4)\nprint(a)", "out": "[1, 2, 3, 4]",
+     "why": "b = a does not copy the list. Both names point to the same list, so changing it through b changes a too."},
+    {"id": "p7", "title": "Slicing text", "code": "s = 'python'\nprint(s[1:4])", "out": "yth",
+     "why": "Positions start at 0: p=0 y=1 t=2 h=3. A slice [1:4] takes positions 1, 2 and 3."},
+    {"id": "p8", "title": "True or False?", "code": "print(bool(''), bool('0'))", "out": "False True",
+     "why": "An empty text is False. Any text with something in it is True, even the text '0'."},
+    {"id": "p9", "title": "A variable inside a function", "code": "x = 5\n\n\ndef f():\n    x = 10\n\n\nf()\nprint(x)", "out": "5",
+     "why": "The x inside f is a new local variable. It disappears when f ends and does not change the outer x."},
+    {"id": "p10", "title": "Floating point", "code": "print(0.1 + 0.2 == 0.3)", "out": "False",
+     "why": "Computers store decimals in binary, so 0.1 + 0.2 is 0.30000000000000004. Compare with round() or math.isclose()."},
+    {"id": "p11", "title": "Safe dictionary lookup", "code": "d = {'a': 1}\nprint(d.get('b', 0))", "out": "0",
+     "why": "get returns the second value when the key is missing, instead of raising KeyError."},
+    {"id": "p12", "title": "A while loop", "code": "i = 0\nwhile i < 3:\n    i += 1\nprint(i)", "out": "3",
+     "why": "The loop adds 1 until i is 3. Then i < 3 is False, the loop stops, and 3 is printed."},
+    {"id": "p13", "title": "Sorting changes the list", "code": "n = [3, 1, 2]\nprint(n.sort())\nprint(n)", "out": "None\n[1, 2, 3]",
+     "why": "sort() sorts the list in place and returns None. That is why the first print shows None."},
+    {"id": "p14", "title": "Strings are fixed", "code": "word = 'cat'\nword.upper()\nprint(word)", "out": "cat",
+     "why": "upper() returns a new text and leaves the old one alone. The result was thrown away, so word is still 'cat'."},
+]
+
+ERROR_LESSONS = [
+    {"id": "e_syntax", "name": "SyntaxError: missing colon", "exc": "SyntaxError",
+     "says": "SyntaxError: expected ':'",
+     "means": "Python found a line that starts a block (def, if, for, while, class, else) but the line does not end with a colon.",
+     "fix": "Add a colon : at the very end of that line.",
+     "code": "def greet(name)\n    print('Hello,', name)\n\n\ngreet('Sam')\n",
+     "fixed": "def greet(name):\n    print('Hello,', name)\n\n\ngreet('Sam')\n"},
+    {"id": "e_indent", "name": "IndentationError: expected an indented block", "exc": "IndentationError",
+     "says": "IndentationError: expected an indented block after 'if' statement",
+     "means": "After a line that ends with a colon, the next lines must be pushed in (indented) by 4 spaces. They were not.",
+     "fix": "Indent the lines that belong inside the if, for, def or while.",
+     "code": "age = 20\nif age >= 18:\nprint('adult')\n",
+     "fixed": "age = 20\nif age >= 18:\n    print('adult')\n"},
+    {"id": "e_name", "name": "NameError: name is not defined", "exc": "NameError",
+     "says": "NameError: name 'totl' is not defined",
+     "means": "You used a name that Python has never seen. Usually a typo, or the variable is created later or somewhere else.",
+     "fix": "Check the spelling, and make sure the variable is created before the line that uses it.",
+     "code": "total = 0\nfor n in range(1, 6):\n    total += n\nprint('Sum:', totl)\n",
+     "fixed": "total = 0\nfor n in range(1, 6):\n    total += n\nprint('Sum:', total)\n"},
+    {"id": "e_type", "name": "TypeError: text + number", "exc": "TypeError",
+     "says": "TypeError: can only concatenate str (not \"int\") to str",
+     "means": "You tried to join text with a number using +. Python does not guess how to mix them.",
+     "fix": "Turn the number into text with str(), or use an f-string.",
+     "code": "age = 12\nprint('I am ' + age + ' years old')\n",
+     "fixed": "age = 12\nprint('I am ' + str(age) + ' years old')\n"},
+    {"id": "e_args", "name": "TypeError: wrong number of arguments", "exc": "TypeError",
+     "says": "TypeError: add() takes 2 positional arguments but 3 were given",
+     "means": "You called a function with more (or fewer) values than it was made to accept.",
+     "fix": "Count the parameters in the def line and give exactly that many values.",
+     "code": "def add(a, b):\n    return a + b\n\n\nprint(add(1, 2, 3))\n",
+     "fixed": "def add(a, b):\n    return a + b\n\n\nprint(add(1, 2))\n"},
+    {"id": "e_index", "name": "IndexError: list index out of range", "exc": "IndexError",
+     "says": "IndexError: list index out of range",
+     "means": "You asked for a position that does not exist. A list with 3 items has positions 0, 1 and 2.",
+     "fix": "Use a position smaller than len(list). The last item is list[-1] or list[len(list) - 1].",
+     "code": "colors = ['red', 'green', 'blue']\nprint(colors[3])\n",
+     "fixed": "colors = ['red', 'green', 'blue']\nprint(colors[2])\n"},
+    {"id": "e_key", "name": "KeyError: missing dictionary key", "exc": "KeyError",
+     "says": "KeyError: 'phone'",
+     "means": "You looked up a key that is not in the dictionary.",
+     "fix": "Check the spelling of the key, or use .get('phone') which gives None (or a default) instead of an error.",
+     "code": "person = {'name': 'Ana', 'age': 30}\nprint(person['phone'])\n",
+     "fixed": "person = {'name': 'Ana', 'age': 30}\nprint(person.get('phone', 'no phone'))\n"},
+    {"id": "e_value", "name": "ValueError: bad number", "exc": "ValueError",
+     "says": "ValueError: invalid literal for int() with base 10: 'abc'",
+     "means": "The right kind of value (text) but with the wrong content: 'abc' cannot become a whole number.",
+     "fix": "Make sure the text really holds digits, or catch the error with try / except and ask again.",
+     "code": "text = 'abc'\nnumber = int(text)\nprint(number + 1)\n",
+     "fixed": "text = '42'\nnumber = int(text)\nprint(number + 1)\n"},
+    {"id": "e_zero", "name": "ZeroDivisionError", "exc": "ZeroDivisionError",
+     "says": "ZeroDivisionError: division by zero",
+     "means": "A division (/, // or %) had 0 on the right side. Nobody can divide by zero.",
+     "fix": "Check for 0 before dividing. Empty lists are a common cause: len([]) is 0.",
+     "code": "scores = []\naverage = sum(scores) / len(scores)\nprint(average)\n",
+     "fixed": "scores = []\nif scores:\n    average = sum(scores) / len(scores)\nelse:\n    average = 0\nprint(average)\n"},
+    {"id": "e_attr", "name": "AttributeError: wrong method", "exc": "AttributeError",
+     "says": "AttributeError: 'str' object has no attribute 'append'",
+     "means": "You used a method that this kind of value does not have. append belongs to lists, not to text.",
+     "fix": "Check the type of the value and use a method it really has. Use + to join text.",
+     "code": "name = 'Sam'\nname.append('!')\nprint(name)\n",
+     "fixed": "name = 'Sam'\nname = name + '!'\nprint(name)\n"},
+    {"id": "e_module", "name": "ModuleNotFoundError", "exc": "ModuleNotFoundError",
+     "says": "ModuleNotFoundError: No module named 'requestz'",
+     "means": "Python cannot find the module you import. Either the name is misspelled or the package is not installed.",
+     "fix": "Fix the spelling. For a real outside package, install it first (Project > Packages).",
+     "code": "import requestz\nprint(requestz.__name__)\n",
+     "fixed": "import math\nprint(math.sqrt(16))\n"},
+    {"id": "e_unbound", "name": "UnboundLocalError", "exc": "UnboundLocalError",
+     "says": "UnboundLocalError: cannot access local variable 'count' where it is not associated with a value",
+     "means": "Inside a function you changed a variable that lives outside it. Python then treats it as a new local variable that has no value yet.",
+     "fix": "Pass the value in and return the new one (best), or declare it with global.",
+     "code": "count = 0\n\n\ndef add_one():\n    count = count + 1\n\n\nadd_one()\nprint(count)\n",
+     "fixed": "count = 0\n\n\ndef add_one(value):\n    return value + 1\n\n\ncount = add_one(count)\nprint(count)\n"},
+    {"id": "e_file", "name": "FileNotFoundError", "exc": "FileNotFoundError",
+     "says": "FileNotFoundError: [Errno 2] No such file or directory: 'notes.txt'",
+     "means": "Python looked for a file in the current folder and it is not there.",
+     "fix": "Check the file name and folder, or create the file first (open(name, 'w')).",
+     "code": "with open('this_file_does_not_exist.txt') as f:\n    print(f.read())\n",
+     "fixed": "with open('learn_demo.txt', 'w') as f:\n    f.write('hello')\nwith open('learn_demo.txt') as f:\n    print(f.read())\n"},
+]
+
+BEGINNER_EXAMPLES = [
+    ("Beginner: variables and print",
+     "name = 'Sam'\nage = 12\nprint('My name is', name)\nprint('Next year I will be', age + 1)\n"),
+    ("Beginner: if and else",
+     "temperature = 28\n\nif temperature > 30:\n    print('Hot day')\nelif temperature > 20:\n    print('Nice day')\nelse:\n    print('Cold day')\n"),
+    ("Beginner: loops",
+     "for number in range(1, 6):\n    print(number, 'x 2 =', number * 2)\n\ncount = 3\nwhile count > 0:\n    print('Countdown', count)\n    count -= 1\nprint('Go!')\n"),
+    ("Beginner: lists",
+     "fruits = ['apple', 'banana', 'cherry']\nfruits.append('mango')\n\nfor fruit in fruits:\n    print(fruit)\n\nprint('First:', fruits[0])\nprint('How many:', len(fruits))\n"),
+    ("Beginner: dictionaries",
+     "person = {'name': 'Ana', 'age': 30}\nperson['city'] = 'Dhaka'\n\nfor key, value in person.items():\n    print(key, '->', value)\n"),
+    ("Beginner: functions",
+     "def area(width, height):\n    return width * height\n\n\nprint(area(3, 4))\nprint(area(10, 2.5))\n"),
+    ("Beginner: ask the user (input)",
+     "name = input('What is your name? ')\nage = int(input('How old are you? '))\nprint('Hello', name + '!', 'In 10 years you will be', age + 10)\n"),
+    ("Beginner: guess the number",
+     "import random\n\nsecret = random.randint(1, 10)\ntries = 0\nwhile True:\n    guess = int(input('Guess a number from 1 to 10: '))\n    tries += 1\n    if guess == secret:\n        print('Correct! You needed', tries, 'tries.')\n        break\n    print('Too low' if guess < secret else 'Too high')\n"),
+]
+EXAMPLES.extend(BEGINNER_EXAMPLES)
+
+LEARN_RUNNER = r'''
+import json, sys, io, traceback
+spec = json.load(open(sys.argv[1], encoding="utf-8"))
+out = {"results": [], "error": None, "vars": [], "line": None}
+real_out = sys.stdout
+sys.stdout = io.StringIO()
+ns = {"__name__": spec.get("name", "learner")}
+failed = False
+try:
+    exec(compile(spec["code"], "your_code.py", "exec"), ns)
+except BaseException as e:
+    failed = True
+    out["error"] = traceback.format_exc(limit=-3)
+    tb = e.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename == "your_code.py":
+            out["line"] = tb.tb_lineno
+        tb = tb.tb_next
+    if isinstance(e, SyntaxError):
+        out["line"] = e.lineno
+if not failed:
+    for expr, want in spec.get("tests", []):
+        try:
+            got = eval(expr, ns)
+            out["results"].append([expr, got == want, repr(got), repr(want)])
+        except BaseException as e:
+            out["results"].append([expr, False, type(e).__name__ + ": " + str(e), repr(want)])
+if spec.get("vars"):
+    for k, v in list(ns.items()):
+        if k.startswith("__"):
+            continue
+        try:
+            text = repr(v)
+        except BaseException:
+            text = "<cannot show>"
+        if len(text) > 90:
+            text = text[:87] + "..."
+        try:
+            size = len(v) if hasattr(v, "__len__") and not isinstance(v, type) else None
+        except BaseException:
+            size = None
+        t = type(v).__name__
+        if callable(v) and not isinstance(v, type) and t == "function":
+            text = "def " + k + "(...)"
+        out["vars"].append([k, t, text, size])
+out["stdout"] = sys.stdout.getvalue()[:4000]
+sys.stdout = real_out
+json.dump(out, open(sys.argv[2], "w", encoding="utf-8"))
+'''
+
+
+def run_learn_code(code, tests=None, want_vars=False, py=None, timeout=8):
+    py = py or find_python()
+    res = {"results": [], "error": None, "line": None, "vars": [], "stdout": "", "status": "ok"}
+    if not py:
+        res["status"] = "nopython"
+        return res
+    tmp = tempfile.mkdtemp(prefix="pyide_learn_")
+    try:
+        spec_p, out_p, run_p = (os.path.join(tmp, n) for n in ("spec.json", "out.json", "run.py"))
+        with open(spec_p, "w", encoding="utf-8") as f:
+            json.dump({"code": code, "tests": tests or [], "vars": bool(want_vars)}, f)
+        with open(run_p, "w", encoding="utf-8") as f:
+            f.write(LEARN_RUNNER)
+        try:
+            subprocess.run([py, run_p, spec_p, out_p], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+                           cwd=tmp, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            res["status"] = "timeout"
+            return res
+        except OSError:
+            res["status"] = "nopython"
+            return res
+        try:
+            with open(out_p, encoding="utf-8") as f:
+                res.update(json.load(f))
+        except (OSError, ValueError):
+            res["error"] = "The program stopped before it could report back."
+        return res
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def same_output(a, b):
+    norm = lambda s: "\n".join(x.rstrip() for x in str(s).strip().replace("\r\n", "\n").split("\n"))
+    return norm(a) == norm(b)
+
+
+def last_error_line(tb):
+    lines = [x for x in (tb or "").strip().split("\n") if x.strip()]
+    return lines[-1] if lines else ""
+
+
 SNIPPETS = {
     "ifmain": ('if __name__ == "__main__":\n    ${1:main()}', "run code only when the file is started directly"),
     "forr": ("for ${1:i} in range(${2:10}):\n    ${3:pass}", "loop over numbers"),
@@ -3590,6 +3908,11 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.6.1": (
+        "\u2022  New Learn menu (Learn Python): practice exercises with test cases and solution explanations\n"
+        "\u2022  Predict the output challenges, and interactive error lessons you can run and fix\n"
+        "\u2022  Variable visualizer: see every variable with its type and value\n"
+        "\u2022  8 new beginner examples in the Examples menu"),
     "1.6.0": (
         "\u2022  PyPretty, our own Prettier-style formatter (Alt+Shift+F): clean spacing, double quotes, two blank lines between functions, and long calls split one item per line\n"
         "\u2022  Format on save: turn it on in Edit \u25B8 Format on save\n"
@@ -4012,6 +4335,12 @@ class IDE:
         for name, code in EXAMPLES:
             e.add_command(label=name, command=lambda c=code: self.load_example(c))
         m.add_cascade(label="Examples", menu=e)
+        ln = tk.Menu(m, tearoff=0)
+        ln.add_command(label="Practice exercises\u2026", command=lambda: self.open_learn("practice"))
+        ln.add_command(label="Predict the output\u2026", command=lambda: self.open_learn("predict"))
+        ln.add_command(label="Error lessons\u2026", command=lambda: self.open_learn("errors"))
+        ln.add_command(label="Variable visualizer\u2026", command=lambda: self.open_learn("vars"))
+        m.add_cascade(label="Learn", menu=ln)
         h = tk.Menu(m, tearoff=0)
         h.add_command(label="Welcome guide", command=self.show_guide)
         h.add_command(label="What's new", command=self.show_whats_new)
@@ -4051,6 +4380,7 @@ class IDE:
         self.btn(top, "New", self.new_file).pack(side="left", padx=(0, 6))
         self.btn(top, "Open", self.open_dialog).pack(side="left", padx=(0, 6))
         self.btn(top, "Folder", self.open_folder).pack(side="left", padx=(0, 6))
+        self.btn(top, "Learn", lambda: self.open_learn("practice")).pack(side="left", padx=(0, 6))
         self.btn(top, "Save", self.save).pack(side="left", padx=(0, 6))
         self.run_btn = self.btn(top, "\u25B6  Run  (F5)", self.run, bg=C["run"], fg="#fff", bold=True)
         self.run_btn.pack(side="right")
@@ -5035,6 +5365,10 @@ class IDE:
                 ("Show Git", "Ctrl+Shift+G", lambda: self.show_pane("git")), ("Show tests", "", lambda: self.show_pane("tests")),
                 ("Split view", "Ctrl+\\", self.split_choose), ("Show or hide minimap", "", self.mm_toggle)]
         cmds += [("Theme editor (colour pickers)", "", self.open_theme_editor)]
+        cmds += [("Learn: practice exercises", "", lambda: self.open_learn("practice")),
+                 ("Learn: predict the output", "", lambda: self.open_learn("predict")),
+                 ("Learn: error lessons", "", lambda: self.open_learn("errors")),
+                 ("Learn: variable visualizer", "", lambda: self.open_learn("vars"))]
         cmds += [("Theme: " + n, "", lambda n=n: self.set_theme(n)) for n, _k, _p in list_themes()]
         cmds += [("Example: " + n, "", lambda c=c: self.load_example(c)) for n, c in EXAMPLES]
         if items is not None:
@@ -7933,6 +8267,400 @@ class IDE:
                   fg=C["text"], activebackground=C["btn_act"], activeforeground=C["text"], cursor="hand2",
                   font=(fam, 10)).pack(side="right")
         win.bind("<Escape>", lambda e: win.destroy())
+
+    def open_learn(self, tab="practice"):
+        r = self.root
+        old = getattr(self, "_learn_win", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+        fam = self.ui_font.actual("family")
+        win = tk.Toplevel(r)
+        self._learn_win = win
+        win.title("Learn Python")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        win.geometry(f"1000x700+{r.winfo_rootx() + 40}+{r.winfo_rooty() + 20}")
+        win.bind("<Escape>", lambda e: win.destroy())
+        done = set(self.settings.get("learn_done", []))
+        st = {"tab": None, "i": 0, "busy": False, "q": queue.Queue()}
+
+        def mark_done(key):
+            if key not in done:
+                done.add(key)
+                self.settings["learn_done"] = sorted(done)
+                save_settings(self.settings)
+
+        def button(parent, text, cmd, main=False):
+            return tk.Button(parent, text=text, command=cmd, bd=0, relief="flat", padx=14, pady=6, cursor="hand2",
+                             bg=C["run"] if main else C["btn"], fg="#fff" if main else C["text"],
+                             activebackground=C["btn_act"], activeforeground=C["text"], font=(fam, 10, "bold" if main else "normal"))
+
+        def ro(parent, height, bg=None, font=None):
+            t = tk.Text(parent, wrap="word", height=height, bd=0, highlightthickness=0, padx=12, pady=8,
+                        bg=bg or C["panel"], fg=C["text"], font=font or (fam, 10), spacing1=2, spacing3=2,
+                        selectbackground=C["sel"], cursor="arrow")
+            t.tag_configure("h", font=(fam, 10, "bold"), foreground=C["accent"])
+            t.tag_configure("ok", foreground=C["run"])
+            t.tag_configure("bad", foreground=C["err"])
+            t.tag_configure("dim", foreground=C["dim"])
+            t.tag_configure("code", font=self.font)
+            t.config(state="disabled")
+            return t
+
+        def put(t, parts):
+            t.config(state="normal")
+            t.delete("1.0", "end")
+            for text, tag in parts:
+                t.insert("end", text, tag)
+            t.config(state="disabled")
+
+        def codebox(parent, height, text, editable=True):
+            f = tk.Frame(parent, bg=C["line"])
+            t = tk.Text(f, wrap="none", height=height, bd=0, highlightthickness=0, padx=12, pady=8, undo=True,
+                        bg=C["bg"], fg=C["text"], insertbackground=C["caret_col"], font=self.font,
+                        selectbackground=C["sel"], tabs=(self.font.measure("    "),))
+            t.pack(fill="both", expand=True, padx=1, pady=1)
+            t.insert("1.0", text)
+            if not editable:
+                t.config(state="disabled")
+            return f, t
+
+        def work(fn, cb):
+            if st["busy"]:
+                return
+            st["busy"] = True
+
+            def run():
+                try:
+                    st["q"].put((cb, fn()))
+                except Exception as e:
+                    st["q"].put((cb, e))
+            threading.Thread(target=run, daemon=True).start()
+
+            def poll():
+                try:
+                    cb2, val = st["q"].get_nowait()
+                except queue.Empty:
+                    if win.winfo_exists():
+                        win.after(80, poll)
+                    return
+                st["busy"] = False
+                if win.winfo_exists():
+                    cb2(val)
+            win.after(80, poll)
+
+        head = tk.Frame(win, bg=C["chrome"])
+        head.pack(fill="x")
+        tk.Label(head, text="Learn Python", bg=C["chrome"], fg=C["text"], font=(fam, 13, "bold"), padx=16,
+                 pady=10).pack(side="left")
+        body = tk.Frame(win, bg=C["bg"])
+        tabs = {}
+
+        def clear():
+            for w in body.winfo_children():
+                w.destroy()
+
+        def two_pane(labels, select, start=0):
+            left = tk.Frame(body, bg=C["chrome"], width=290)
+            left.pack(side="left", fill="y")
+            left.pack_propagate(False)
+            lb = tk.Listbox(left, bg=C["chrome"], fg=C["text"], selectbackground=C["sel"], selectforeground=C["sel_fg"],
+                            activestyle="none", bd=0, highlightthickness=0, font=(fam, 10), exportselection=False)
+            lb.pack(fill="both", expand=True, padx=(8, 4), pady=8)
+            for t in labels:
+                lb.insert("end", t)
+            right = tk.Frame(body, bg=C["bg"])
+            right.pack(side="left", fill="both", expand=True, padx=18, pady=12)
+
+            def on(e=None):
+                sel = lb.curselection()
+                if sel:
+                    st["i"] = sel[0]
+                    for w in right.winfo_children():
+                        w.destroy()
+                    select(sel[0], right)
+            lb.bind("<<ListboxSelect>>", on)
+            lb.selection_set(start)
+            on()
+            return lb
+
+        def label_for(item, key, extra=""):
+            return ("  \u2713  " if key in done else "      ") + item + extra
+
+        def tab_practice():
+            def labels():
+                return [label_for(f"{e['title']}", e["id"], f"   ({e['level']})") for e in EXERCISES]
+
+            def select(i, right):
+                ex = EXERCISES[i]
+                tk.Label(right, text=ex["title"], bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"), anchor="w").pack(fill="x")
+                tk.Label(right, text=f"{ex['level']} exercise", bg=C["bg"], fg=C["dim"], font=(fam, 9), anchor="w").pack(fill="x")
+                pr = ro(right, 4)
+                put(pr, [(ex["prompt"] + "\n", ""), ("Press Run tests to check your code. ", "dim"),
+                         ("Tests: " + ", ".join(t[0] for t in ex["tests"]), "dim")])
+                pr.pack(fill="x", pady=(8, 8))
+                cf, code = codebox(right, 11, ex["starter"])
+                cf.pack(fill="both", expand=True)
+                res = ro(right, 9)
+                bar = tk.Frame(right, bg=C["bg"])
+                bar.pack(fill="x", pady=8)
+                res.pack(fill="x")
+
+                def show(parts):
+                    put(res, parts)
+
+                def finish(r):
+                    if r["status"] == "nopython":
+                        show([("No Python was found to run your code.", "bad")])
+                        return
+                    if r["status"] == "timeout":
+                        show([("Your code took too long (more than 8 seconds). Is there a loop that never ends?", "bad")])
+                        return
+                    if r["error"]:
+                        line = f" (line {r['line']})" if r.get("line") else ""
+                        show([("Your code has an error" + line + "\n", "bad"), (last_error_line(r["error"]), "code")])
+                        return
+                    parts, ok = [], 0
+                    for expr, good, got, want in r["results"]:
+                        if good:
+                            ok += 1
+                            parts.append((f"\u2713  {expr}  gives  {got}\n", "ok"))
+                        else:
+                            parts.append((f"\u2717  {expr}  gave  {got},  expected  {want}\n", "bad"))
+                    if ok == len(r["results"]) and ok:
+                        mark_done(ex["id"])
+                        parts.append(("\nAll tests passed. Well done! Press Show solution to compare with ours.", "h"))
+                        sel = lbx.curselection()
+                        lbx.delete(0, "end")
+                        for t in labels():
+                            lbx.insert("end", t)
+                        if sel:
+                            lbx.selection_set(sel[0])
+                    else:
+                        parts.append((f"\n{ok} of {len(r['results'])} tests passed. Read the line marked \u2717 and try again.", "h"))
+                    show(parts)
+
+                def run():
+                    show([("Running the tests...", "dim")])
+                    src = code.get("1.0", "end-1c")
+                    work(lambda: run_learn_code(src, ex["tests"]), finish)
+
+                def solution():
+                    code.delete("1.0", "end")
+                    code.insert("1.0", ex["solution"])
+                    show([("Our solution\n", "h"), (ex["why"], "")])
+
+                def reset():
+                    code.delete("1.0", "end")
+                    code.insert("1.0", ex["starter"])
+                    show([])
+
+                def to_editor():
+                    self.new_doc(code.get("1.0", "end-1c"))
+                button(bar, "Run tests", run, True).pack(side="left")
+                button(bar, "Show solution", solution).pack(side="left", padx=8)
+                button(bar, "Start again", reset).pack(side="left")
+                button(bar, "Open in editor", to_editor).pack(side="right")
+            lbx = two_pane(labels(), select, st["i"] if st["tab"] == "practice" else 0)
+
+        def tab_predict():
+            def labels():
+                return [label_for(p["title"], p["id"]) for p in PREDICTS]
+
+            def select(i, right):
+                p = PREDICTS[i]
+                tk.Label(right, text="Predict the output", bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"), anchor="w").pack(fill="x")
+                tk.Label(right, text=p["title"], bg=C["bg"], fg=C["dim"], font=(fam, 10), anchor="w").pack(fill="x")
+                tk.Label(right, text="What will this program print? Type it exactly, then press Check.", bg=C["bg"],
+                         fg=C["text"], font=(fam, 10), anchor="w").pack(fill="x", pady=(10, 4))
+                cf, code = codebox(right, min(12, p["code"].count("\n") + 2), p["code"], editable=False)
+                cf.pack(fill="x")
+                tk.Label(right, text="Your answer (one line per printed line):", bg=C["bg"], fg=C["dim"], font=(fam, 9),
+                         anchor="w").pack(fill="x", pady=(12, 4))
+                af, ans = codebox(right, 4, "")
+                af.pack(fill="x")
+                res = ro(right, 7)
+                bar = tk.Frame(right, bg=C["bg"])
+                bar.pack(fill="x", pady=8)
+                res.pack(fill="x")
+
+                def check():
+                    if same_output(ans.get("1.0", "end-1c"), p["out"]):
+                        mark_done(p["id"])
+                        put(res, [("Correct!\n", "ok"), (p["why"], "")])
+                        sel = lbx.curselection()
+                        lbx.delete(0, "end")
+                        for t in labels():
+                            lbx.insert("end", t)
+                        if sel:
+                            lbx.selection_set(sel[0])
+                    else:
+                        put(res, [("Not quite. ", "bad"), ("Read the code again, line by line. Press Run it to see the real output.", "dim")])
+
+                def reveal():
+                    put(res, [("The program prints:\n", "h"), (p["out"] + "\n\n", "code"), (p["why"], "")])
+
+                def run_it():
+                    def fin(r):
+                        txt = r["stdout"] or "(nothing was printed)"
+                        if r["error"]:
+                            txt += "\n" + last_error_line(r["error"])
+                        put(res, [("Real output\n", "h"), (txt, "code")])
+                    work(lambda: run_learn_code(p["code"]), fin)
+                button(bar, "Check", check, True).pack(side="left")
+                button(bar, "Show answer", reveal).pack(side="left", padx=8)
+                button(bar, "Run it", run_it).pack(side="left")
+            lbx = two_pane(labels(), select, st["i"] if st["tab"] == "predict" else 0)
+
+        def tab_errors():
+            def labels():
+                return [label_for(e["name"], e["id"]) for e in ERROR_LESSONS]
+
+            def select(i, right):
+                e = ERROR_LESSONS[i]
+                tk.Label(right, text=e["name"], bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"), anchor="w",
+                         wraplength=620, justify="left").pack(fill="x")
+                info = ro(right, 8)
+                put(info, [("Python says\n", "h"), (e["says"] + "\n", "code"), ("What it means\n", "h"), (e["means"] + "\n", ""),
+                           ("How to fix it\n", "h"), (e["fix"], "")])
+                info.pack(fill="x", pady=(8, 8))
+                tk.Label(right, text="Your turn: this code has the error. Run it, then fix it and run it again.", bg=C["bg"],
+                         fg=C["dim"], font=(fam, 9), anchor="w").pack(fill="x", pady=(0, 4))
+                cf, code = codebox(right, 9, e["code"])
+                cf.pack(fill="both", expand=True)
+                res = ro(right, 5)
+                bar = tk.Frame(right, bg=C["bg"])
+                bar.pack(fill="x", pady=8)
+                res.pack(fill="x")
+
+                def fin(r):
+                    if r["status"] != "ok":
+                        put(res, [("Could not run the code (" + r["status"] + ").", "bad")])
+                        return
+                    if r["error"]:
+                        line = f"   (line {r['line']})" if r.get("line") else ""
+                        put(res, [("Error" + line + "\n", "bad"), (last_error_line(r["error"]), "code")])
+                    else:
+                        out = r["stdout"].strip() or "(no output)"
+                        mark_done(e["id"])
+                        put(res, [("No error now. Fixed!\n", "ok"), (out, "code")])
+                        sel = lbx.curselection()
+                        lbx.delete(0, "end")
+                        for t in labels():
+                            lbx.insert("end", t)
+                        if sel:
+                            lbx.selection_set(sel[0])
+
+                def run():
+                    put(res, [("Running...", "dim")])
+                    src = code.get("1.0", "end-1c")
+                    work(lambda: run_learn_code(src), fin)
+
+                def fix():
+                    code.delete("1.0", "end")
+                    code.insert("1.0", e["fixed"])
+                    put(res, [("This is one way to fix it. Press Run to see it work.", "dim")])
+
+                def reset():
+                    code.delete("1.0", "end")
+                    code.insert("1.0", e["code"])
+                    put(res, [])
+
+                def to_editor():
+                    self.new_doc(code.get("1.0", "end-1c"))
+                button(bar, "Run", run, True).pack(side="left")
+                button(bar, "Show the fix", fix).pack(side="left", padx=8)
+                button(bar, "Start again", reset).pack(side="left")
+                button(bar, "Open in editor", to_editor).pack(side="right")
+            lbx = two_pane(labels(), select, st["i"] if st["tab"] == "errors" else 0)
+
+        def tab_vars():
+            right = tk.Frame(body, bg=C["bg"])
+            right.pack(fill="both", expand=True, padx=18, pady=12)
+            tk.Label(right, text="Variable visualizer", bg=C["bg"], fg=C["text"], font=(fam, 15, "bold"), anchor="w").pack(fill="x")
+            tk.Label(right, text="Runs your code in the editor and shows every variable it created: name, type and value. "
+                     "input() is not available here.", bg=C["bg"], fg=C["dim"], font=(fam, 9), anchor="w", justify="left",
+                     wraplength=900).pack(fill="x", pady=(0, 8))
+            cf, code = codebox(right, 9, self.get_src())
+            cf.pack(fill="x")
+            bar = tk.Frame(right, bg=C["bg"])
+            bar.pack(fill="x", pady=8)
+            tf = tk.Frame(right, bg=C["panel"])
+            tf.pack(fill="both", expand=True)
+            tbl = tk.Text(tf, wrap="none", bd=0, highlightthickness=0, padx=14, pady=10, bg=C["panel"], fg=C["text"],
+                          font=self.font, cursor="arrow", spacing1=2, spacing3=2, selectbackground=C["sel"])
+            tbl.pack(fill="both", expand=True)
+            tbl.tag_configure("head", foreground=C["dim"], font=(self.font.actual("family"), self.font.cget("size"), "bold"))
+            tbl.tag_configure("name", foreground=C["accent"])
+            tbl.tag_configure("type", foreground=C["amber"])
+            tbl.tag_configure("bad", foreground=C["err"])
+            tbl.tag_configure("dim", foreground=C["dim"])
+            tbl.config(state="disabled")
+
+            def show(r):
+                tbl.config(state="normal")
+                tbl.delete("1.0", "end")
+                if r["status"] != "ok":
+                    tbl.insert("end", "Could not run the code (" + r["status"] + ").", "bad")
+                else:
+                    if r["error"]:
+                        line = f" on line {r['line']}" if r.get("line") else ""
+                        tbl.insert("end", f"The program stopped{line}: {last_error_line(r['error'])}\n"
+                                   "Variables created before the error:\n\n", "bad")
+                    if not r["vars"]:
+                        tbl.insert("end", "No variables yet.", "dim")
+                    else:
+                        tbl.insert("end", f"{'NAME':<18}{'TYPE':<12}{'SIZE':<7}VALUE\n", "head")
+                        for name, typ, val, size in r["vars"]:
+                            tbl.insert("end", f"{name[:17]:<18}", "name")
+                            tbl.insert("end", f"{typ[:11]:<12}", "type")
+                            tbl.insert("end", f"{('' if size is None else str(size)):<7}")
+                            tbl.insert("end", val + "\n")
+                    if r["stdout"].strip():
+                        tbl.insert("end", "\nPrinted output\n", "head")
+                        tbl.insert("end", r["stdout"].rstrip() + "\n", "dim")
+                tbl.config(state="disabled")
+
+            def run():
+                tbl.config(state="normal")
+                tbl.delete("1.0", "end")
+                tbl.insert("end", "Running...", "dim")
+                tbl.config(state="disabled")
+                src = code.get("1.0", "end-1c")
+                work(lambda: run_learn_code(src, want_vars=True), show)
+
+            def reload_editor():
+                code.delete("1.0", "end")
+                code.insert("1.0", self.get_src())
+            button(bar, "Show variables", run, True).pack(side="left")
+            button(bar, "Use the code from my editor", reload_editor).pack(side="left", padx=8)
+
+        builders = {"practice": tab_practice, "predict": tab_predict, "errors": tab_errors, "vars": tab_vars}
+
+        def show_tab(name):
+            clear()
+            for k, b in tabs.items():
+                b.config(bg=C["accent"] if k == name else C["chrome"], fg="#fff" if k == name else C["dim"])
+            builders[name]()
+            st["tab"] = name
+
+        for key, text in (("practice", "Practice exercises"), ("predict", "Predict the output"),
+                          ("errors", "Error lessons"), ("vars", "Variable visualizer")):
+            b = tk.Button(head, text=text, command=lambda k=key: (st.update(i=0), show_tab(k)), bd=0, relief="flat",
+                          padx=14, pady=6, cursor="hand2", bg=C["chrome"], fg=C["dim"], activebackground=C["btn_act"],
+                          activeforeground=C["text"], font=(fam, 10, "bold"))
+            b.pack(side="left", padx=(6, 0), pady=6)
+            tabs[key] = b
+        total = len(EXERCISES) + len(PREDICTS) + len(ERROR_LESSONS)
+        keys = {e["id"] for e in EXERCISES} | {p["id"] for p in PREDICTS} | {e["id"] for e in ERROR_LESSONS}
+        tk.Label(head, text=f"{len(done & keys)} of {total} done", bg=C["chrome"], fg=C["dim"], font=(fam, 9),
+                 padx=16).pack(side="right")
+        tk.Frame(win, height=1, bg=C["line"]).pack(fill="x")
+        body.pack(fill="both", expand=True)
+        show_tab(tab if tab in builders else "practice")
 
     def snip_end(self):
         s = self._snip
