@@ -33,7 +33,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - **Git panel** (Ctrl+Shift+G). See changed files, stage, view the diff, commit, pull and push. Green and orange bars in the gutter show lines changed since the last commit.
 - **Split view** (Ctrl+\\) shows a second file beside the one you edit (read only). A **minimap** shows the whole file at a glance; click it to jump.
 - **Run history** in the Run menu lists recent runs with their time; pick one to run it again.
-- **macOS and Linux installers.** A disk image for Mac, a `.deb` and a tarball for Linux, and an `install.sh` that works on any Mac or Linux computer.
+- **Linux installers and a Mac script.** A `.deb` and a tarball for Linux, and an `install.sh` that works on any Mac or Linux computer. (A Mac disk image was built for a while, then dropped. See below.)
 - **Settings window** (Ctrl+,): font, font size, word wrap, auto-closing brackets, autosave of project files.
 
 ## What was new in 1.4.0
@@ -115,16 +115,11 @@ bundled in the installer. If Python is already installed, PyIDE uses that one.
 
 ## Install (macOS)
 
-**Disk image (easiest).** Download `PyIDE-<version>-macOS-arm64.dmg` from the **[Releases](../../releases/latest)** page,
-open it and drag **PyIDE** into **Applications**. The first time, right-click the app and choose **Open**, then **Open**
-again (the app is not signed with a paid Apple certificate, so macOS asks once). If macOS says the app is damaged, run
-`xattr -dr com.apple.quarantine /Applications/PyIDE.app` in Terminal.
-The disk image is for Apple Silicon Macs. On an Intel Mac use the source installer below.
+There is no macOS disk image any more (see [Why there is no macOS installer](#why-there-is-no-macos-installer)).
+On a Mac, PyIDE runs from the source package. It needs Python 3 with tkinter: install Python from
+[python.org](https://www.python.org/downloads/) (it includes tkinter), or run `brew install python-tk`.
 
-To run your programs PyIDE needs Python 3. Install it from [python.org](https://www.python.org/downloads/) (it includes
-tkinter), or with `brew install python-tk`.
-
-**Source installer (any Mac).** Download `PyIDE-<version>-source.tar.gz`, then in Terminal:
+**Source installer.** Download `PyIDE-<version>-source.tar.gz`, then in Terminal:
 
 ```
 tar xzf PyIDE-*-source.tar.gz && cd PyIDE-*/ && ./install.sh
@@ -163,10 +158,9 @@ PyIDE checks GitHub for a newer release when it starts. When there is one, an **
 | How you installed it | What the button does |
 |---|---|
 | Windows installer | Downloads the new installer and runs it |
-| macOS `.dmg` (Apple Silicon) | Downloads the new disk image, replaces `PyIDE.app` in place and restarts. If the app is not in a folder you can write to, it opens the disk image for you |
 | Linux `.deb` | Downloads the new `.deb` and installs it (your computer asks for your password), then restarts |
 | `install.sh` (Mac or Linux) | Downloads the new `pyide.py`, keeps the old one as `pyide.py.bak`, and restarts |
-| Linux `.tar.gz`, Intel Mac `.dmg`, running from a git checkout | Opens the release page |
+| Linux `.tar.gz`, running from a git checkout | Opens the release page |
 
 Downloads are checked against the published SHA-256 checksums.
 
@@ -215,17 +209,16 @@ git tag v1.0.1
 git push origin v1.0.1
 ```
 
-The **Build installers** workflow builds everything in parallel and attaches it to a new GitHub Release:
+The **Build installers** workflow builds Windows and Linux in parallel and attaches it to a new GitHub Release:
 
 | Platform | Files |
 |---|---|
 | Windows | `PyIDE-Setup-<version>.exe` (PyInstaller, a bundled embeddable Python, Inno Setup) |
-| macOS | `PyIDE-<version>-macOS-arm64.dmg` (PyInstaller app, ad-hoc signed) |
 | Linux | `PyIDE-<version>-linux-amd64.deb`, `PyIDE-<version>-linux-x86_64.tar.gz` |
 | Mac and Linux | `PyIDE-<version>-source.tar.gz` (runs `install.sh`) |
 
 You can also start it by hand from the **Actions** tab; the files are then kept as build artifacts instead.
-The Mac and Linux builds are unsigned. A paid Apple certificate would remove the first-run "Open" step on macOS.
+The Windows installer and the Linux builds are not code-signed.
 
 The bundled Python is a fallback: it has no `pip` and no `tkinter`. To change its version,
 edit `BUNDLED_PYTHON` in `.github/workflows/release.yml`.
@@ -243,3 +236,15 @@ The `releases/` folder keeps the source of each version (`pyide-1.5.4.py`, ...).
     git tag v1.6.1 && git push origin v1.5.6
 
 The highest tag becomes the "Latest" release, whatever order the builds finish in. For the next version, copy `pyide.py` to `releases/pyide-X.Y.Z.py` before tagging.
+
+## Why there is no macOS installer
+
+From version 1.6.1 on, releases contain a Windows installer and Linux packages, but no macOS `.dmg`. This is a deliberate decision, for these reasons:
+
+1. **It made releases fail.** The disk image had to be built on GitHub's macOS (Apple Silicon) servers. Those servers were often short of capacity, and the job failed with *"The job was not acquired by Runner of type hosted even after multiple attempts"* and *"Internal server error"*. The release step waited for all three installers, so one missing Mac build also stopped the Windows and Linux files from being published (this happened with 1.5.3).
+2. **It could not be signed properly.** A Mac app that is shown to every user without a warning needs an Apple Developer ID certificate (a paid Apple membership) and notarization. The build only used an ad-hoc signature, so every first start meant right-click, Open, and macOS could say the app was "damaged" until a Terminal command was run. That is a poor first experience for the people the installer was meant to help.
+3. **It only covered Apple Silicon Macs.** The disk image was built for Apple Silicon only. Intel Macs always had to use the source package anyway.
+
+**What Mac users do instead:** download `PyIDE-<version>-source.tar.gz` from the Releases page and run `./install.sh` (see Install (macOS) above). It needs no signing, works on Intel and Apple Silicon, and updates itself from inside PyIDE.
+
+**When it can come back:** once there is an Apple Developer ID to sign and notarize with, and the build can no longer stop the other platforms from being released. The old build steps are kept in `packaging/macos/` and in the git history.
