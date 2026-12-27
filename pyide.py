@@ -45,7 +45,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string  # noqa: E401
 
 APP = "PyIDE"
-APP_VERSION = "1.6.1"      # the build scripts stamp the real release version in here
+APP_VERSION = "1.6.2"      # the build scripts stamp the real release version in here
 GITHUB_REPO = ""           # "owner/name" of your GitHub repo; stamped in by the build (enables update checks)
 
 THEME_DARK = dict(
@@ -3172,6 +3172,219 @@ def last_error_line(tb):
     return lines[-1] if lines else ""
 
 
+# ================================================================ 1.6.2: Code Quality Center
+QUALITY_LINE = 100
+QUALITY_CATS = ["Possible bugs", "Unused code", "Complexity", "Long lines", "Documentation", "Style", "Duplicates"]
+_SEV_WEIGHT = {"bug": 5, "warn": 2, "info": 1}
+
+
+def complexity_of(fn):
+    """McCabe complexity: 1 plus one for every decision point in the function."""
+    n = 1
+    for x in ast.walk(fn):
+        if isinstance(x, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp, ast.Assert)):
+            n += 1
+        elif isinstance(x, ast.BoolOp):
+            n += len(x.values) - 1
+        elif isinstance(x, ast.comprehension):
+            n += 1 + len(x.ifs)
+    return n
+
+
+def _docstring_free(body):
+    if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        return body[1:]
+    return body
+
+
+def _dup_blocks(src, size=4):
+    """Runs of at least `size` identical lines that appear in two places -> [(first_start, second_start, length)]."""
+    rows = []
+    for i, line in enumerate(src.split("\n"), 1):
+        t = " ".join(line.split())
+        if t and not t.startswith("#"):
+            rows.append((i, t))
+    seen, found, used = {}, [], set()
+    for k in range(len(rows) - size + 1):
+        win = tuple(t for _i, t in rows[k:k + size])
+        if sum(len(t) >= 12 for t in win) < 2 or all(re.match(r"(import|from)\b", t) for t in win):
+            continue
+        if win in seen and rows[k][0] not in used and seen[win] + size <= k:
+            a = seen[win]
+            length = size
+            while k + length < len(rows) and a + length < k and rows[a + length][1] == rows[k + length][1]:
+                length += 1
+            found.append((rows[a][0], rows[k][0], rows[k + length - 1][0] - rows[k][0] + 1))
+            used.update(r[0] for r in rows[k:k + length])
+        else:
+            seen.setdefault(win, k)
+    return found
+
+
+def quality_report(src):
+    """Look through Python code for bugs, unused code, complexity, long lines, missing docs, style
+    problems and copy-pasted code. -> list of dicts: line, cat, sev (bug/warn/info), code, msg."""
+    out = []
+
+    def add(line, cat, sev, code, msg):
+        out.append({"line": int(line or 1), "cat": cat, "sev": sev, "code": code, "msg": msg})
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as e:
+        add(e.lineno or 1, "Possible bugs", "bug", "syntax", "Syntax error: " + (e.msg or "invalid syntax"))
+        return out
+    except (ValueError, RecursionError):
+        return out
+    lines = src.split("\n")
+    for i, line in enumerate(lines, 1):
+        if len(line) > QUALITY_LINE:
+            add(i, "Long lines", "warn", "long-line", f"Line is {len(line)} characters long (recommended maximum {QUALITY_LINE})")
+        if line != line.rstrip():
+            add(i, "Style", "info", "trailing-space", "Spaces at the end of the line")
+        if re.match(r"\s*\t", line):
+            add(i, "Style", "warn", "tab-indent", "Tab used for indentation (use 4 spaces)")
+    if src and not src.endswith("\n"):
+        add(len(lines), "Style", "info", "no-final-newline", "The file does not end with a new line")
+    for d in lint_source(src):
+        what = "import" if d.get("kind") == "import" else "variable"
+        add(d["line"], "Unused code", "warn", "unused-" + what, d.get("msg") or f"Unused {what} '{d.get('name', '')}'")
+    if not (tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(getattr(tree.body[0], "value", None), ast.Constant)
+            and isinstance(tree.body[0].value.value, str)) and len(lines) > 30:
+        add(1, "Documentation", "info", "no-module-doc", "The file has no description at the top (a docstring)")
+    snake = re.compile(r"_?[a-z][a-z0-9_]*_?$|_$")
+    caps = re.compile(r"_?[A-Z][A-Za-z0-9]*$")
+    funcs = []
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs.append(n)
+            cx = complexity_of(n)
+            if cx > 20:
+                add(n.lineno, "Complexity", "bug", "very-complex", f"Function '{n.name}' is very complex (score {cx}). Split it into smaller functions")
+            elif cx > 10:
+                add(n.lineno, "Complexity", "warn", "complex", f"Function '{n.name}' is complex (score {cx}, aim for 10 or less)")
+            length = (getattr(n, "end_lineno", n.lineno) or n.lineno) - n.lineno + 1
+            if length > 50:
+                add(n.lineno, "Complexity", "warn", "long-function", f"Function '{n.name}' is {length} lines long")
+            nargs = len(n.args.args) + len(n.args.kwonlyargs)
+            if nargs > 6:
+                add(n.lineno, "Complexity", "info", "many-args", f"Function '{n.name}' takes {nargs} arguments")
+            if not n.name.startswith("_") and not ast.get_docstring(n) and length > 3:
+                add(n.lineno, "Documentation", "info", "no-func-doc", f"Function '{n.name}' has no description (docstring)")
+            if not snake.match(n.name) and not (n.name.startswith("__") and n.name.endswith("__")):
+                add(n.lineno, "Style", "info", "func-name", f"Function name '{n.name}' should be lower_case_with_underscores")
+            for dflt in n.args.defaults + [x for x in n.args.kw_defaults if x is not None]:
+                if isinstance(dflt, (ast.List, ast.Dict, ast.Set)) or (isinstance(dflt, ast.Call) and isinstance(dflt.func, ast.Name)
+                                                                      and dflt.func.id in ("list", "dict", "set")):
+                    add(dflt.lineno, "Possible bugs", "bug", "mutable-default",
+                        "A list, dict or set as a default value is shared by every call. Use None and create it inside")
+        elif isinstance(n, ast.ClassDef):
+            if not ast.get_docstring(n) and not n.name.startswith("_"):
+                add(n.lineno, "Documentation", "info", "no-class-doc", f"Class '{n.name}' has no description (docstring)")
+            if not caps.match(n.name):
+                add(n.lineno, "Style", "info", "class-name", f"Class name '{n.name}' should be CapitalizedWords")
+        elif isinstance(n, ast.ExceptHandler):
+            if n.type is None:
+                add(n.lineno, "Possible bugs", "warn", "bare-except", "A bare 'except:' also catches Ctrl+C and real bugs. Name the error, for example 'except ValueError:'")
+            elif len(n.body) == 1 and isinstance(n.body[0], ast.Pass):
+                add(n.lineno, "Possible bugs", "warn", "swallowed-error", "The error is caught and ignored (pass). Print or handle it")
+        elif isinstance(n, ast.Compare):
+            for op, right in zip(n.ops, n.comparators):
+                if isinstance(op, (ast.Eq, ast.NotEq)) and isinstance(right, ast.Constant):
+                    if right.value is None:
+                        add(n.lineno, "Possible bugs", "warn", "eq-none", "Compare with None using 'is None' / 'is not None'")
+                    elif right.value is True or right.value is False:
+                        add(n.lineno, "Style", "info", "eq-bool", "Do not compare to True or False. Use the value itself ('if x:')")
+                if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(right, ast.Constant) and isinstance(right.value, (str, int, float, bytes)) \
+                        and not isinstance(right.value, bool):
+                    add(n.lineno, "Possible bugs", "bug", "is-literal", "'is' compares identity, not value. Use == to compare with a number or text")
+        elif isinstance(n, ast.Assert) and isinstance(n.test, ast.Tuple) and n.test.elts:
+            add(n.lineno, "Possible bugs", "bug", "assert-tuple", "assert on a tuple is always true. Remove the brackets")
+        elif isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
+            add(n.lineno, "Style", "warn", "star-import", "'import *' hides where names come from. Import only what you need")
+        elif isinstance(n, ast.Dict):
+            keys = [k.value for k in n.keys if isinstance(k, ast.Constant)]
+            for k in {k for k in keys if keys.count(k) > 1}:
+                add(n.lineno, "Possible bugs", "bug", "dup-key", f"The dictionary key {k!r} appears more than once")
+        elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Lambda) and len(n.targets) == 1 \
+                and isinstance(n.targets[0], ast.Name):
+            add(n.lineno, "Style", "info", "lambda-name", f"Use 'def {n.targets[0].id}(...)' instead of assigning a lambda")
+        if isinstance(n, (ast.If, ast.For, ast.While, ast.With, ast.FunctionDef, ast.ClassDef, ast.Try)) and n.body \
+                and n.body[0].lineno == n.lineno and not isinstance(n, ast.Try):
+            add(n.lineno, "Style", "info", "one-liner", "The body sits on the same line as the statement. Put it on its own line")
+        body = getattr(n, "body", None)
+        if isinstance(body, list):
+            for a, b in zip(body, body[1:]):
+                if isinstance(a, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                    add(b.lineno, "Possible bugs", "bug", "unreachable", "This code can never run: it comes after return, raise, break or continue")
+                    break
+    stmts = [n for n in ast.walk(tree) if isinstance(n, ast.stmt)]
+    by_line = {}
+    for n in stmts:
+        by_line.setdefault(n.lineno, 0)
+        by_line[n.lineno] += 1
+    for ln, c in by_line.items():
+        if c > 1 and ";" in lines[ln - 1]:
+            add(ln, "Style", "info", "semicolon", "Several statements on one line. Give each its own line")
+    # same code in two functions
+    seen = {}
+    for f in funcs:
+        body = _docstring_free(f.body)
+        if len(body) >= 2 or (body and (getattr(body[-1], "end_lineno", 0) or 0) - body[0].lineno >= 3):
+            key = ast.dump(ast.Module(body=body, type_ignores=[]))
+            if key in seen:
+                add(f.lineno, "Duplicates", "warn", "dup-function", f"Function '{f.name}' has exactly the same code as '{seen[key][0]}' (line {seen[key][1]})")
+            else:
+                seen[key] = (f.name, f.lineno)
+    for a, b, length in _dup_blocks(src):
+        add(b, "Duplicates", "info", "dup-block", f"These {length} lines repeat lines {a}-{a + length - 1}. Move the shared code into a function")
+    uniq, keep = set(), []
+    for d in out:
+        k = (d["line"], d["code"], d["msg"])
+        if k not in uniq:
+            uniq.add(k)
+            keep.append(d)
+    keep.sort(key=lambda d: (d["line"], d["cat"]))
+    return keep
+
+
+def quality_score(items, nlines):
+    """0-100. Every problem costs points, scaled by file size so big files are not punished unfairly."""
+    cost = sum(_SEV_WEIGHT.get(d["sev"], 1) for d in items)
+    return max(0, round(100 - 100 * cost / max(40, nlines * 1.5 + 20)))
+
+
+def parse_ruff(text):
+    """Output of `ruff check --output-format=json` -> report items."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    out = []
+    for d in data if isinstance(data, list) else []:
+        loc = d.get("location") or {}
+        code = d.get("code") or "ruff"
+        sev = "bug" if str(code)[:1] in ("E", "F") and str(code)[:2] in ("E9", "F6", "F8") else "warn"
+        out.append({"line": int(loc.get("row") or 1), "cat": "Ruff", "sev": sev, "code": str(code),
+                    "msg": f"{d.get('message', '')} ({code})"})
+    return out
+
+
+def parse_pylint(text):
+    """Output of `pylint --output-format=json` -> report items."""
+    try:
+        start = text.index("[")
+        data = json.loads(text[start:text.rindex("]") + 1])
+    except ValueError:
+        return None
+    out = []
+    for d in data if isinstance(data, list) else []:
+        typ = d.get("type", "")
+        out.append({"line": int(d.get("line") or 1), "cat": "Pylint", "sev": "bug" if typ in ("error", "fatal") else "warn" if typ == "warning" else "info",
+                    "code": d.get("message-id", "pylint"), "msg": f"{d.get('message', '')} ({d.get('symbol', '')})"})
+    return out
+
+
 SNIPPETS = {
     "ifmain": ('if __name__ == "__main__":\n    ${1:main()}', "run code only when the file is started directly"),
     "forr": ("for ${1:i} in range(${2:10}):\n    ${3:pass}", "loop over numbers"),
@@ -4032,6 +4245,11 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.6.2": (
+        "\u2022  Code Quality Center (Project menu, Ctrl+Alt+Q): one panel with a score, likely bugs, unused code, complexity, long lines, missing docs, style and copy-pasted code\n"
+        "\u2022  Check this file or the whole folder, click a finding to jump to it, optional Ruff and Pylint buttons\n"
+        "\u2022  Focus mode (Ctrl+Alt+F) and Zen mode (Ctrl+Alt+Z) hide everything except your code\n"
+        "\u2022  Run \u25B8 Save output to file"),
     "1.6.1": (
         "\u2022  New Learn menu (Learn Python): practice exercises with test cases and solution explanations\n"
         "\u2022  Predict the output challenges, and interactive error lessons you can run and fix\n"
@@ -4423,6 +4641,9 @@ class IDE:
         vw.add_command(label="Split view / close split", accelerator="Ctrl+\\", command=self.split_choose)
         vw.add_command(label="Show or hide minimap", command=self.mm_toggle)
         vw.add_separator()
+        vw.add_command(label="Focus mode", accelerator="Ctrl+Alt+F", command=lambda: self.set_focus_mode("focus"))
+        vw.add_command(label="Zen mode (full screen)", accelerator="Ctrl+Alt+Z", command=lambda: self.set_focus_mode("zen"))
+        vw.add_separator()
         vw.add_command(label="Zoom in", accelerator="Ctrl++", command=lambda: self.zoom(1))
         vw.add_command(label="Zoom out", accelerator="Ctrl+-", command=lambda: self.zoom(-1))
         m.add_cascade(label="View", menu=vw)
@@ -4432,6 +4653,7 @@ class IDE:
         r.add_command(label="Run tests", accelerator="F7", command=self.run_tests)
         r.add_command(label="Run tests in this file", command=lambda: self.run_tests(True))
         r.add_command(label="Run history\u2026", command=self.open_history)
+        r.add_command(label="Save output to file\u2026", command=self.save_output)
         r.add_separator()
         r.add_command(label="Debug", accelerator="F6", command=self.start_debug)
         r.add_command(label="Toggle breakpoint", accelerator="F9", command=self.toggle_breakpoint)
@@ -4458,6 +4680,7 @@ class IDE:
         pj.add_separator()
         pj.add_command(label="Create virtual environment", command=self.create_venv)
         pj.add_command(label="Packages\u2026", command=self.open_packages)
+        pj.add_command(label="Code Quality Center\u2026", accelerator="Ctrl+Alt+Q", command=self.open_quality)
         m.add_cascade(label="Project", menu=pj)
         e = tk.Menu(m, tearoff=0)
         for name, code in EXAMPLES:
@@ -4602,6 +4825,7 @@ class IDE:
         # output side
         right = tk.Frame(pw, bg=C["term"])
         pw.add(right, stretch="always", minsize=260)
+        self.right_pane = right
         head = tk.Frame(right, bg=C["chrome"])
         head.pack(fill="x")
         self._head = head
@@ -4760,6 +4984,9 @@ class IDE:
         both("<Control-w>", self.close_tab)
         both("<Control-T>", self.reopen_closed)
         both("<Control-M>", self.goto_bracket)
+        both("<Control-Alt-q>", self.open_quality)
+        both("<Control-Alt-f>", lambda: self.set_focus_mode("focus"))
+        both("<Control-Alt-z>", lambda: self.set_focus_mode("zen"))
         both("<Control-Alt-s>", self.save_all)
         both("<Control-Tab>", lambda: self.cycle_tab(1))
         both("<Control-Shift-Tab>", lambda: self.cycle_tab(-1))
@@ -5503,6 +5730,10 @@ class IDE:
                 ("Show Git", "Ctrl+Shift+G", lambda: self.show_pane("git")), ("Show tests", "", lambda: self.show_pane("tests")),
                 ("Split view", "Ctrl+\\", self.split_choose), ("Show or hide minimap", "", self.mm_toggle)]
         cmds += [("Theme editor (colour pickers)", "", self.open_theme_editor)]
+        cmds += [("Code Quality Center", "Ctrl+Alt+Q", self.open_quality),
+                 ("Focus mode", "Ctrl+Alt+F", lambda: self.set_focus_mode("focus")),
+                 ("Zen mode", "Ctrl+Alt+Z", lambda: self.set_focus_mode("zen")),
+                 ("Save output to file", "", self.save_output)]
         cmds += [("Learn: practice exercises", "", lambda: self.open_learn("practice")),
                  ("Learn: predict the output", "", lambda: self.open_learn("predict")),
                  ("Learn: error lessons", "", lambda: self.open_learn("errors")),
@@ -8837,6 +9068,268 @@ class IDE:
         tk.Frame(win, height=1, bg=C["line"]).pack(fill="x")
         body.pack(fill="both", expand=True)
         show_tab(tab if tab in builders else "practice")
+
+    # ================================================================ 1.6.2: Code Quality Center, focus and zen mode
+    def bg_call(self, fn, cb):
+        """Run fn() in a thread and call cb(result) on the main thread when it is done."""
+        q = queue.Queue()
+
+        def run():
+            try:
+                q.put(fn())
+            except Exception as e:
+                q.put(e)
+        threading.Thread(target=run, daemon=True).start()
+
+        def poll():
+            try:
+                val = q.get_nowait()
+            except queue.Empty:
+                self.root.after(80, poll)
+                return
+            cb(val)
+        self.root.after(80, poll)
+
+    def open_quality(self):
+        r = self.root
+        old = getattr(self, "_q_win", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+        fam = self.ui_font.actual("family")
+        win = tk.Toplevel(r)
+        self._q_win = win
+        win.title("Code Quality Center")
+        win.configure(bg=C["bg"])
+        win.transient(r)
+        win.geometry(f"980x680+{r.winfo_rootx() + 40}+{r.winfo_rooty() + 20}")
+        win.bind("<Escape>", lambda e: win.destroy())
+        st = {"items": [], "ext": [], "cat": None, "scope": tk.StringVar(value="file"), "lines": 1, "busy": False}
+
+        def button(parent, text, cmd, main=False):
+            return tk.Button(parent, text=text, command=cmd, bd=0, relief="flat", padx=12, pady=5, cursor="hand2",
+                             bg=C["run"] if main else C["btn"], fg="#fff" if main else C["text"],
+                             activebackground=C["btn_act"], activeforeground=C["text"], font=(fam, 10, "bold" if main else "normal"))
+        top = tk.Frame(win, bg=C["chrome"])
+        top.pack(fill="x")
+        tk.Label(top, text="Code Quality Center", bg=C["chrome"], fg=C["text"], font=(fam, 13, "bold"), padx=16, pady=10).pack(side="left")
+        score = tk.Label(top, text="", bg=C["chrome"], fg=C["text"], font=(fam, 18, "bold"), padx=16)
+        score.pack(side="right")
+        tk.Label(top, text="score", bg=C["chrome"], fg=C["dim"], font=(fam, 9)).pack(side="right")
+        bar = tk.Frame(win, bg=C["bg"])
+        bar.pack(fill="x", padx=16, pady=(10, 4))
+        button(bar, "Check again", lambda: check(), True).pack(side="left")
+        tk.Radiobutton(bar, text="This file", variable=st["scope"], value="file", command=lambda: check(), bg=C["bg"], fg=C["text"],
+                       selectcolor=C["panel"], activebackground=C["bg"], activeforeground=C["text"], font=(fam, 10)).pack(side="left", padx=(14, 0))
+        tk.Radiobutton(bar, text="Whole folder", variable=st["scope"], value="project", command=lambda: check(), bg=C["bg"],
+                       fg=C["text"], selectcolor=C["panel"], activebackground=C["bg"], activeforeground=C["text"],
+                       font=(fam, 10), state="normal" if self.project else "disabled").pack(side="left", padx=(6, 14))
+        button(bar, "Add Ruff", lambda: ext("ruff")).pack(side="left", padx=(0, 6))
+        button(bar, "Add Pylint", lambda: ext("pylint")).pack(side="left")
+        button(bar, "Copy report", lambda: copy()).pack(side="right")
+        chips = tk.Frame(win, bg=C["bg"])
+        chips.pack(fill="x", padx=16, pady=(4, 6))
+        info = tk.Label(win, text="", bg=C["bg"], fg=C["dim"], font=(fam, 9), anchor="w")
+        info.pack(fill="x", padx=18)
+        sc = ttk.Scrollbar(win, orient="vertical", style="Dark.Vertical.TScrollbar")
+        sc.pack(side="right", fill="y", padx=(0, 6), pady=(0, 8))
+        box = tk.Text(win, wrap="word", bd=0, highlightthickness=0, padx=14, pady=10, bg=C["panel"], fg=C["text"],
+                      font=(fam, 10), spacing1=2, spacing3=2, cursor="arrow", selectbackground=C["sel"], yscrollcommand=sc.set)
+        sc.config(command=box.yview)
+        box.pack(fill="both", expand=True, padx=(16, 0), pady=(4, 8))
+        box.tag_configure("bug", foreground=C["err"])
+        box.tag_configure("warn", foreground=C["amber"])
+        box.tag_configure("info", foreground=C["dim"])
+        box.tag_configure("ln", foreground=C["accent"], font=(self.font.actual("family"), 10, "bold"))
+        box.tag_configure("file", foreground=C["accent"], font=(fam, 10, "bold"), spacing1=10)
+        box.tag_configure("code", foreground=C["dim"], font=(fam, 9))
+        box.config(state="disabled")
+
+        def everything():
+            return st["items"] + st["ext"]
+
+        def render():
+            for w in chips.winfo_children():
+                w.destroy()
+            items = everything()
+            counts = {}
+            for d in items:
+                counts[d["cat"]] = counts.get(d["cat"], 0) + 1
+            cats = [c for c in QUALITY_CATS + ["Ruff", "Pylint"] if counts.get(c)]
+            for c in [None] + cats:
+                n = len(items) if c is None else counts[c]
+                on = st["cat"] == c
+                b = tk.Button(chips, text=f"{'All' if c is None else c}  {n}", bd=0, relief="flat", padx=10, pady=3, cursor="hand2",
+                              bg=C["accent"] if on else C["btn"], fg="#fff" if on else C["text"], activebackground=C["btn_act"],
+                              activeforeground=C["text"], font=(fam, 9),
+                              command=lambda c=c: (st.update(cat=c), render()))
+                b.pack(side="left", padx=(0, 6))
+            sc_ = quality_score(items, st["lines"])
+            score.config(text=str(sc_), fg=C["run"] if sc_ >= 80 else C["amber"] if sc_ >= 50 else C["err"])
+            box.config(state="normal")
+            box.delete("1.0", "end")
+            shown = [d for d in items if st["cat"] in (None, d["cat"])]
+            if not shown:
+                box.insert("end", "Nothing to report here. Nice work!" if items == [] else "Nothing in this group.", "info")
+            last = object()
+            for k, d in enumerate(shown):
+                f = d.get("file")
+                if f != last:
+                    last = f
+                    if f:
+                        box.insert("end", f + "\n", "file")
+                tag = f"r{k}"
+                dot = {"bug": "\u25CF ", "warn": "\u25CF ", "info": "\u25CB "}[d["sev"]]
+                box.insert("end", f"{d['line']:>5}  ", ("ln", tag))
+                box.insert("end", dot, (d["sev"], tag))
+                box.insert("end", d["msg"], tag)
+                box.insert("end", f"   {d['cat']}\n", ("code", tag))
+                box.tag_bind(tag, "<Button-1>", lambda e, d=d: go(d))
+                box.tag_bind(tag, "<Enter>", lambda e: box.config(cursor="hand2"))
+                box.tag_bind(tag, "<Leave>", lambda e: box.config(cursor="arrow"))
+            box.config(state="disabled")
+            bugs = sum(d["sev"] == "bug" for d in items)
+            info.config(text=f"{len(items)} findings: {bugs} likely bugs. Click a line to jump to it. "
+                             "Ruff and Pylint are optional extra checkers.")
+
+        def go(d):
+            if d.get("file") and self.project:
+                self.open_path(os.path.join(self.project, d["file"]))
+            self.goto_line(d["line"])
+            self.text.focus_set()
+
+        def collect():
+            if st["scope"].get() == "project" and self.project:
+                out, total = [], 0
+                for rel in project_files(self.project, 2000):
+                    if not rel.lower().endswith((".py", ".pyw")):
+                        continue
+                    try:
+                        with open(os.path.join(self.project, rel), encoding="utf-8") as fh:
+                            s = fh.read()
+                    except (OSError, UnicodeDecodeError):
+                        continue
+                    total += s.count("\n") + 1
+                    for d in quality_report(s):
+                        d["file"] = rel
+                        out.append(d)
+                    if len(out) > 3000:
+                        break
+                return out, total
+            s = self.get_src()
+            return quality_report(s), s.count("\n") + 1
+
+        def check():
+            info.config(text="Checking...")
+            st["ext"] = []
+
+            def fin(res):
+                if isinstance(res, Exception):
+                    info.config(text="Could not check: " + str(res))
+                    return
+                st["items"], st["lines"] = res
+                render()
+            self.bg_call(collect, fin)
+
+        def ext(tool):
+            py = self.run_python() or self.py
+            if not py:
+                info.config(text="Python was not found.")
+                return
+            src = self.get_src()
+            info.config(text=f"Running {tool}...")
+
+            def job():
+                tmp = tempfile.mkdtemp(prefix="pyide_q_")
+                try:
+                    p = os.path.join(tmp, "code_to_check.py")
+                    with open(p, "w", encoding="utf-8") as fh:
+                        fh.write(src)
+                    args = {"ruff": ["-m", "ruff", "check", "--output-format=json", "--no-cache", p],
+                            "pylint": ["-m", "pylint", "--output-format=json", "--score=n", p]}[tool]
+                    pr = subprocess.run([py] + args, capture_output=True, timeout=120, cwd=tmp, env=self.child_env(),
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    return pr.stdout.decode("utf-8", "replace"), pr.stderr.decode("utf-8", "replace")
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+
+            def fin(res):
+                if isinstance(res, Exception):
+                    info.config(text=f"{tool} could not run: {res}")
+                    return
+                out, err = res
+                if "No module named" in err:
+                    if messagebox.askyesno(APP, f"{tool.capitalize()} is not installed. Install it now? (It uses pip.)", parent=win):
+                        info.config(text=f"Installing {tool}...")
+                        self.run_tool(["-m", "pip", "install", tool],
+                                      lambda ok, text: (info.config(text=f"{tool} installed. Press its button again." if ok
+                                                        else f"Could not install {tool}."),))
+                    else:
+                        info.config(text=f"{tool} is not installed.")
+                    return
+                items = (parse_ruff if tool == "ruff" else parse_pylint)(out)
+                if items is None:
+                    info.config(text=f"{tool} gave an answer PyIDE could not read.")
+                    return
+                st["ext"] = [d for d in st["ext"] if d["cat"].lower() != tool] + items
+                render()
+            self.bg_call(job, fin)
+
+        def copy():
+            rows = [f"Code quality report. Score {quality_score(everything(), st['lines'])}/100"]
+            for d in everything():
+                rows.append(f"{(d.get('file') + ':') if d.get('file') else ''}{d['line']}: [{d['cat']}] {d['msg']}")
+            self.root.clipboard_clear()
+            self.root.clipboard_append("\n".join(rows))
+            info.config(text="Report copied")
+        check()
+
+    def set_focus_mode(self, mode):
+        """mode: None (normal), "focus" (hide side panels) or "zen" (also full screen)."""
+        cur = getattr(self, "_focus", None)
+        if mode == cur:
+            mode = None
+        if cur is None and mode is not None:
+            self._focus_saved = (self.sidebar_on, getattr(self, "right_pane", None) in self.pw.panes() if getattr(self, "right_pane", None) else False)
+        if cur is not None and mode is None:
+            side, right = self._focus_saved
+            if right:
+                self.pw.add(self.right_pane, stretch="always", minsize=260)
+            self.set_sidebar(side)
+            if cur == "zen":
+                try:
+                    self.root.attributes("-fullscreen", False)
+                except tk.TclError:
+                    pass
+        elif mode is not None:
+            if getattr(self, "right_pane", None) and str(self.right_pane) in [str(p) for p in self.pw.panes()]:
+                self.pw.forget(self.right_pane)
+            self.set_sidebar(False)
+            try:
+                self.root.attributes("-fullscreen", mode == "zen")
+            except tk.TclError:
+                pass
+        self._focus = mode
+        self.st_problem.config(text={"focus": "Focus mode on. Press Ctrl+Alt+F again to leave",
+                                     "zen": "Zen mode on. Press Ctrl+Alt+Z again to leave"}.get(mode, "Back to the normal layout"))
+
+    def save_output(self):
+        s = self.out.get("1.0", "end-1c")
+        if not s.strip():
+            self.st_problem.config(text="There is no output to save yet")
+            return
+        p = filedialog.asksaveasfilename(parent=self.root, title="Save the output", defaultextension=".txt",
+                                         initialfile="output.txt", filetypes=[("Text file", "*.txt"), ("All files", "*.*")])
+        if not p:
+            return
+        try:
+            with open(p, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(s if s.endswith("\n") else s + "\n")
+            self.st_problem.config(text="Output saved to " + os.path.basename(p))
+        except OSError as e:
+            messagebox.showerror(APP, f"Could not save the file:\n{e}")
 
     # ---- snippets
     def snip_end(self):
