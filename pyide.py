@@ -34,7 +34,7 @@ from tkinter import font as tkfont
 import datetime, functools, itertools, json, math, random, statistics, string
 
 APP = "PyIDE"
-APP_VERSION = "1.6.3"
+APP_VERSION = "1.6.4"
 GITHUB_REPO = ""
 
 THEME_DARK = dict(
@@ -3971,7 +3971,7 @@ def write_project(root, cfg):
 
 
 DEBUG_SRC = r'''
-import bdb, sys, os, json, socket, reprlib, traceback, types
+import bdb, sys, os, re, json, socket, reprlib, traceback, types, collections
 
 PORT = int(sys.argv[1])
 SCRIPT = os.path.abspath(sys.argv[2])
@@ -4024,6 +4024,11 @@ class Dbg(bdb.Bdb):
         self.sel = 0
         self.first = True
         self.run_free = True
+        self.exc_mode = "uncaught"
+        self.logs = {}
+        self.seen = set()
+        self.keep = []
+        self.exc_text = None
 
     def mine(self, f):
         fn = os.path.abspath(f.f_code.co_filename)
@@ -4034,16 +4039,54 @@ class Dbg(bdb.Bdb):
     def stop_here(self, frame):
         return self.mine(frame) and super().stop_here(frame)
 
-    def apply_breaks(self, breaks):
-        self.clear_all_breaks()
-        for path, lines in (breaks or {}).items():
-            for n in lines:
-                try:
-                    self.set_break(os.path.abspath(path), int(n))
-                except Exception:
-                    pass
+    def set_continue(self):
+        if self.exc_mode == "all":
+            self._set_stopinfo(self.botframe, None, -1)
+        else:
+            super().set_continue()
 
-    def state(self):
+    def break_anywhere(self, frame):
+        if self.exc_mode == "all" and self.mine(frame):
+            return True
+        return super().break_anywhere(frame)
+
+    def apply_breaks(self, breaks, bpx=None):
+        self.clear_all_breaks()
+        self.logs = {}
+        for path, lines in (breaks or {}).items():
+            ap = os.path.abspath(path)
+            extra = (bpx or {}).get(path) or {}
+            for n in lines:
+                info = extra.get(str(n)) or {}
+                cond = (info.get("cond") or "").strip() or None
+                try:
+                    self.set_break(ap, int(n), False, cond)
+                except Exception:
+                    continue
+                msg = (info.get("log") or "").strip()
+                if msg:
+                    self.logs[(self.canonic(ap), int(n))] = msg
+
+    def log_line(self, frame, msg):
+        def one(m):
+            try:
+                return short(eval(m.group(1), frame.f_globals, frame.f_locals))
+            except Exception as e:
+                return "<%s>" % type(e).__name__
+        text = re.sub(r"\{([^{}]+)\}", one, msg)
+        sys.stdout.write("[log %s:%d] %s\n" % (os.path.basename(frame.f_code.co_filename), frame.f_lineno, text))
+        sys.stdout.flush()
+
+    def break_here(self, frame):
+        hit = super().break_here(frame)
+        if hit and self.logs:
+            msg = self.logs.get((self.canonic(frame.f_code.co_filename), frame.f_lineno))
+            if msg is not None:
+                self.log_line(frame, msg)
+                return False
+        return hit
+
+    def state(self, new=False):
         f = self.frames[self.sel]
         stack = [[os.path.abspath(x.f_code.co_filename), x.f_lineno, x.f_code.co_name] for x in self.frames]
         loc = names_of(f.f_locals) if f.f_locals is not f.f_globals else []
@@ -4054,21 +4097,94 @@ class Dbg(bdb.Bdb):
                 watch.append([w, short(eval(w, f.f_globals, f.f_locals))])
             except Exception as e:
                 watch.append([w, "<%s: %s>" % (type(e).__name__, e)])
-        return {"t": "pause", "stack": stack, "frame": self.sel, "locals": loc, "globals": glo, "watch": watch}
+        return {"t": "pause", "new": new, "exc": self.exc_text, "stack": stack, "frame": self.sel,
+                "locals": loc, "globals": glo, "watch": watch}
 
-    def user_line(self, frame):
-        if self.first:
-            self.first = False
-            if self.run_free and not self.break_here(frame):
-                self.set_continue()
-                return
+    def expandable(self, v):
+        if isinstance(v, (str, bytes, int, float, bool, complex, type(None), types.ModuleType, types.FunctionType,
+                          types.BuiltinFunctionType, type)):
+            return False
+        if isinstance(v, (dict, list, tuple, set, frozenset, collections.deque)):
+            return len(v) > 0
+        try:
+            return bool(vars(v)) or bool(getattr(type(v), "__slots__", None))
+        except TypeError:
+            return bool(getattr(type(v), "__slots__", None))
+
+    def inspect(self, expr):
+        f = self.frames[self.sel]
+        try:
+            v = eval(expr, f.f_globals, f.f_locals)
+        except Exception as e:
+            return {"t": "inspect", "expr": expr, "error": "%s: %s" % (type(e).__name__, e)}
+        kids = []
+        LIM = 100
+
+        def add(label, cexpr, val):
+            kids.append([label, cexpr, type(val).__name__, short(val), self.expandable(val)])
+
+        def literal(k):
+            return isinstance(k, (str, int, float, bool, type(None))) or (
+                isinstance(k, tuple) and all(isinstance(x, (str, int, float, bool, type(None))) for x in k))
+
+        try:
+            if isinstance(v, dict):
+                for i, (k, x) in enumerate(list(v.items())[:LIM]):
+                    ce = "%s[%r]" % (expr, k) if literal(k) else "list(%s.values())[%d]" % (expr, i)
+                    add(repr(k)[:40], ce, x)
+            elif isinstance(v, (list, tuple, collections.deque)):
+                for i, x in enumerate(list(v)[:LIM]):
+                    add("[%d]" % i, "%s[%d]" % (expr, i), x)
+            elif isinstance(v, (set, frozenset)):
+                for i, x in enumerate(list(v)[:LIM]):
+                    add("{%d}" % i, "list(%s)[%d]" % (expr, i), x)
+            else:
+                names = []
+                try:
+                    names += list(vars(v).keys())
+                except TypeError:
+                    pass
+                for c in type(v).__mro__:
+                    sl = c.__dict__.get("__slots__", ())
+                    names += [sl] if isinstance(sl, str) else list(sl)
+                for nme in names[:LIM]:
+                    if nme.startswith("__"):
+                        continue
+                    try:
+                        add(nme, "%s.%s" % (expr, nme), getattr(v, nme))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        try:
+            full = repr(v)
+        except Exception as e:
+            full = "<cannot show: %s>" % type(e).__name__
+        size = None
+        try:
+            size = len(v)
+        except Exception:
+            pass
+        more = 0
+        try:
+            if isinstance(v, (dict, list, tuple, set, frozenset, collections.deque)):
+                more = max(0, len(v) - LIM)
+        except Exception:
+            pass
+        return {"t": "inspect", "expr": expr, "type": type(v).__name__, "len": size, "full": full[:4000],
+                "more": more, "children": kids}
+
+    def chain_of(self, frame):
         chain, f = [], frame
         while f is not None:
             if self.mine(f):
                 chain.append(f)
             f = f.f_back
-        self.frames, self.cur, self.sel = chain, frame, 0
-        send(self.state())
+        return chain
+
+    def pause(self, chain, exc=None, final=False):
+        self.frames, self.sel, self.exc_text = chain, 0, exc
+        send(self.state(True))
         while True:
             line = rf.readline()
             if not line:
@@ -4076,37 +4192,83 @@ class Dbg(bdb.Bdb):
             m = json.loads(line)
             if "watches" in m:
                 self.watches = m["watches"]
+            if "exc_mode" in m:
+                self.exc_mode = m["exc_mode"]
             if "breaks" in m:
-                self.apply_breaks(m["breaks"])
+                self.apply_breaks(m["breaks"], m.get("bpx"))
             c = m.get("cmd")
             if c == "frame":
                 self.sel = max(0, min(int(m.get("i", 0)), len(self.frames) - 1))
                 send(self.state())
             elif c == "watch":
                 send(self.state())
-            elif c == "continue":
-                self.set_continue()
-                return
-            elif c == "over":
-                self.set_next(self.cur)
-                return
-            elif c == "into":
-                self.set_step()
-                return
-            elif c == "out":
-                self.set_return(self.cur)
+            elif c == "inspect":
+                send(self.inspect(m.get("expr", "")))
+            elif c in ("continue", "over", "into", "out", "to"):
+                self.exc_text = None
+                if not final:
+                    if c == "continue":
+                        self.set_continue()
+                    elif c == "over":
+                        self.set_next(self.cur)
+                    elif c == "into":
+                        self.set_step()
+                    elif c == "out":
+                        self.set_return(self.cur)
+                    else:
+                        try:
+                            self.set_break(os.path.abspath(m["path"]), int(m["line"]), True)
+                        except Exception:
+                            pass
+                        self.set_continue()
                 return
             elif c == "stop":
                 sys.stdout.flush()
                 sys.stderr.flush()
                 os._exit(1)
 
+    def user_line(self, frame):
+        if self.first:
+            self.first = False
+            if self.run_free and not self.break_here(frame):
+                self.set_continue()
+                return
+        self.cur = frame
+        self.pause(self.chain_of(frame))
+
+    def dispatch_exception(self, frame, arg):
+        if self.exc_mode == "all" and self.mine(frame):
+            et, ev = arg[0], arg[1]
+            if (not issubclass(et, (StopIteration, StopAsyncIteration, GeneratorExit, KeyboardInterrupt, bdb.BdbQuit))
+                    and id(ev) not in self.seen):
+                self.seen.add(id(ev))
+                self.keep.append(ev)
+                self.cur = frame
+                self.pause(self.chain_of(frame), "%s: %s" % (et.__name__, ev))
+        return super().dispatch_exception(frame, arg)
+
+    def post_mortem(self, e):
+        frames, tb = [], e.__traceback__
+        while tb is not None:
+            frames.append(tb.tb_frame)
+            tb = tb.tb_next
+        chain = [f for f in reversed(frames) if self.mine(f)]
+        if chain:
+            self.pause(chain, "%s: %s" % (type(e).__name__, e), True)
+
 
 def main():
     first = json.loads(rf.readline())
     d = Dbg()
     d.watches = first.get("watches", [])
-    d.apply_breaks(first.get("breaks"))
+    d.exc_mode = first.get("exc_mode", "uncaught")
+    d.apply_breaks(first.get("breaks"), first.get("bpx"))
+    to = first.get("to")
+    if to:
+        try:
+            d.set_break(os.path.abspath(to[0]), int(to[1]), True)
+        except Exception:
+            pass
     d.run_free = not first.get("stop_first")
     g = {"__name__": "__main__", "__file__": SCRIPT, "__builtins__": __builtins__, "__doc__": None,
          "__package__": None, "__spec__": None}
@@ -4126,6 +4288,14 @@ def main():
             tb = tb.tb_next
         traceback.print_exception(type(e), e, tb)
         status = 1
+        sys.settrace(None)
+        if d.exc_mode in ("uncaught", "all") and id(e) not in d.seen and not isinstance(e, KeyboardInterrupt):
+            sys.stdout.flush()
+            sys.stderr.flush()
+            try:
+                d.post_mortem(e)
+            except Exception:
+                pass
     sys.settrace(None)
     sys.stdout.flush()
     sys.stderr.flush()
@@ -4134,7 +4304,6 @@ def main():
     except Exception:
         pass
     os._exit(status)
-
 
 main()
 '''
@@ -4496,6 +4665,13 @@ def parse_version(v):
 
 
 WHATS_NEW = {
+    "1.6.4": (
+        "\u2022  Conditional breakpoints: right-click the line numbers, choose Edit breakpoint, and type a condition such as i == 3. It only stops when that is true\n"
+        "\u2022  Logpoints: print a message like \"total is {total}\" every time a line runs, without stopping the program\n"
+        "\u2022  Break on exceptions (Run menu): stop when an error is not handled (default), on every raised error, or never. You can look at the variables right where it failed\n"
+        "\u2022  Variable history: values that changed since the last pause are marked, and click any variable to see every value it had\n"
+        "\u2022  Better inspection: click a variable to open lists, dictionaries and objects as an expandable tree\n"
+        "\u2022  Run to cursor (Ctrl+F10), a breakpoint list in the debug panel, and a clearer exception banner"),
     "1.6.3": (
         "\u2022  Multi-cursor editing: Ctrl+D picks the next match of a word, Ctrl+Alt+Down/Up adds a cursor on the next/previous line, Alt+Click adds one anywhere. Esc goes back to one cursor\n"
         "\u2022  Code folding: click the small arrow in the line-number column to fold functions, classes, loops and ifs (View \u25B8 Fold all)\n"
@@ -4642,6 +4818,7 @@ class Doc:
         self.fmap = {}
         self.syms = []
         self.enc = "utf-8"
+        self.bpx = {}
 
 
 def _doc_attr(name):
@@ -4739,6 +4916,13 @@ class IDE:
         self.dbg_frame = None
         self.dbg_btn = None
         self.watches = []
+        self.exc_mode = self.settings.get("exc_mode", "uncaught")
+        if self.exc_mode not in ("off", "uncaught", "all"):
+            self.exc_mode = "uncaught"
+        self.dbg_hist = {}
+        self.dbg_n = 0
+        self.dbg_pending = None
+        self.insp = None
         self.pane = "out"
         self.tab_out = self.tab_con = None
         self.con = self.con_frame = self.con_entry = self.con_proc = None
@@ -4932,7 +5116,14 @@ class IDE:
         r.add_command(label="Step over", accelerator="F10", command=lambda: self.dbg_step("over"))
         r.add_command(label="Step into", accelerator="F11", command=lambda: self.dbg_step("into"))
         r.add_command(label="Step out", accelerator="Shift+F11", command=lambda: self.dbg_step("out"))
+        r.add_command(label="Run to cursor", accelerator="Ctrl+F10", command=self.run_to_cursor)
+        r.add_command(label="Edit breakpoint (condition or log message)\u2026", accelerator="Ctrl+F9", command=self.edit_breakpoint)
         r.add_command(label="Clear all breakpoints", command=self.clear_breakpoints)
+        xm = tk.Menu(r, tearoff=0)
+        self.exc_var = tk.StringVar(value=self.exc_mode)
+        for lab, val in (("Stop on unhandled errors", "uncaught"), ("Stop on every error raised", "all"), ("Never stop on errors", "off")):
+            xm.add_radiobutton(label=lab, value=val, variable=self.exc_var, command=lambda: self.set_exc_mode(self.exc_var.get()))
+        r.add_cascade(label="When the debugger sees an error", menu=xm)
         r.add_separator()
         r.add_command(label="Step through (next step)", accelerator="F8", command=self.start_step)
         r.add_command(label="Previous step", accelerator="Shift+F8", command=lambda: self.step_by(-1))
@@ -5087,6 +5278,8 @@ class IDE:
         self.lnums = tk.Canvas(body, width=58, bg=C["bg"], highlightthickness=0, bd=0)
         self.lnums.pack(side="left", fill="y")
         self.lnums.bind("<Button-1>", self.on_gutter_click)
+        self.lnums.bind("<Button-3>", self.gutter_menu)
+        self.lnums.bind("<Control-Button-1>", self.gutter_menu)
         tk.Frame(body, width=1, bg=C["line"]).pack(side="left", fill="y")
         self.vs = ttk.Scrollbar(body, orient="vertical", style="Dark.Vertical.TScrollbar")
         self.hs = ttk.Scrollbar(left, orient="horizontal", style="Dark.Horizontal.TScrollbar")
@@ -5232,6 +5425,8 @@ class IDE:
         both("<Control-G>", lambda: self.show_pane("git"))
         both("<Control-backslash>", self.split_choose)
         both("<F9>", self.toggle_breakpoint)
+        both("<Control-F9>", self.edit_breakpoint)
+        both("<Control-F10>", self.run_to_cursor)
         both("<F10>", lambda: self.dbg_step("over"))
         both("<F11>", lambda: self.dbg_step("into"))
         both("<Shift-F11>", lambda: self.dbg_step("out"))
@@ -6008,6 +6203,9 @@ class IDE:
                 ("Move line up", "Alt+Up", self.move_up), ("Move line down", "Alt+Down", self.move_down),
                 ("Sort lines A to Z", "", self.sort_lines), ("Sort lines Z to A", "", lambda: self.sort_lines(True)),
                 ("Go to matching bracket", "Ctrl+Shift+M", self.goto_bracket), ("Save all", "Ctrl+Alt+S", self.save_all),
+                ("Run to cursor", "Ctrl+F10", self.run_to_cursor), ("Edit breakpoint (condition or log message)", "Ctrl+F9", self.edit_breakpoint),
+                ("Stop on unhandled errors", "", lambda: self.set_exc_mode("uncaught")), ("Stop on every error raised", "", lambda: self.set_exc_mode("all")),
+                ("Never stop on errors", "", lambda: self.set_exc_mode("off")),
                 ("Jump to start of block", "Ctrl+[", self.goto_block_start), ("Jump to end of block", "Ctrl+]", self.goto_block_end),
                 ("Select block", "", self.select_block), ("Select next match (multi-cursor)", "Ctrl+D", self.mc_next_occurrence),
                 ("Fold all", "", lambda: self.fold_all(True)), ("Unfold all", "", lambda: self.fold_all(False)),
@@ -6401,6 +6599,7 @@ class IDE:
         cur = int(t.index("insert").split(".")[0])
         errlines = {d["line"] for d in self.all_diags()}
         bps = set(self.bp_lines())
+        bpx = self.bp_extra()
         fmap = self.doc.fmap
         i = t.index("@0,0")
         prev = None
@@ -6424,7 +6623,14 @@ class IDE:
                 if n in gm[2]:
                     c.create_polygon(0, y - 3, 7, y, 0, y + 3, fill=C["err"], outline="")
             if n in bps:
-                c.create_oval(3, r - 5, 13, r + 5, fill=C["err"], outline=C["text"])
+                x = bpx.get(n)
+                if x and x.get("log"):
+                    c.create_polygon(8, r - 6, 14, r, 8, r + 6, 2, r, fill=C["cyan"], outline=C["text"])
+                elif x and x.get("cond"):
+                    c.create_oval(3, r - 5, 13, r + 5, fill=C["amber"], outline=C["text"])
+                    c.create_text(8, r, text="?", fill=C["bg"], font=(self.font.actual("family"), 7, "bold"))
+                else:
+                    c.create_oval(3, r - 5, 13, r + 5, fill=C["err"], outline=C["text"])
             if n in fmap:
                 if self.is_folded(n):
                     c.create_polygon(53, r - 4, 53, r + 4, 59, r, fill=C["dim"], outline="")
@@ -8203,6 +8409,7 @@ class IDE:
             line = int(t.index("insert").split(".")[0])
         if line in self.bp_lines():
             t.tag_remove("bp", f"{line}.0", f"{line + 1}.0")
+            self.bp_set_extra(line, "", "")
         else:
             t.tag_add("bp", f"{line}.0", f"{line + 1}.0")
         self.redraw_lnums()
@@ -8210,7 +8417,139 @@ class IDE:
     def clear_breakpoints(self):
         for d in self.docs:
             d.text.tag_remove("bp", "1.0", "end")
+            for tag in list(d.bpx):
+                d.text.tag_delete(tag)
+            d.bpx = {}
         self.redraw_lnums()
+
+    def bp_extra(self, d=None):
+        d = d or self.doc
+        t = d.text
+        out = {}
+        live = set(self.bp_lines(d))
+        for tag, info in list(d.bpx.items()):
+            r = t.tag_ranges(tag)
+            line = int(str(r[0]).split(".")[0]) if r else None
+            if line is None or line not in live:
+                t.tag_delete(tag)
+                del d.bpx[tag]
+                continue
+            out[line] = info
+        return out
+
+    def bp_set_extra(self, line, cond, log, d=None):
+        d = d or self.doc
+        t = d.text
+        for tag in list(d.bpx):
+            r = t.tag_ranges(tag)
+            if not r or int(str(r[0]).split(".")[0]) == line:
+                t.tag_delete(tag)
+                del d.bpx[tag]
+        cond, log = (cond or "").strip(), (log or "").strip()
+        if cond or log:
+            if line not in self.bp_lines(d):
+                t.tag_add("bp", f"{line}.0", f"{line + 1}.0")
+            tag = f"bpx{next(_MC_N)}"
+            t.tag_add(tag, f"{line}.0", f"{line + 1}.0")
+            d.bpx[tag] = {"cond": cond, "log": log}
+
+    def edit_breakpoint(self, line=None):
+        t = self.text
+        if line is None:
+            line = int(t.index("insert").split(".")[0])
+        cur = self.bp_extra().get(line, {})
+        fam = self.ui_font.actual("family")
+        w = tk.Toplevel(self.root)
+        w.title(f"Breakpoint at line {line}")
+        w.configure(bg=C["bg"])
+        w.transient(self.root)
+        w.resizable(False, False)
+        body = tk.Frame(w, bg=C["bg"], padx=18, pady=14)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text=f"Line {line}", bg=C["bg"], fg=C["text"], font=(fam, 12, "bold")).pack(anchor="w")
+        tk.Label(body, text="Only stop when this is true (a condition, for example  i == 3  or  name == 'bob'):",
+                 bg=C["bg"], fg=C["dim"], font=(fam, 9)).pack(anchor="w", pady=(10, 3))
+        ce = tk.Entry(body, width=58, bg=C["step_in"], fg=C["text"],
+                      insertbackground=C["caret_col"], relief="flat", font=self.font)
+        ce.pack(fill="x", ipady=4)
+        ce.insert(0, cur.get("cond", ""))
+        tk.Label(body, text="Or print a message instead of stopping (write values like {total} or {x + 1}):",
+                 bg=C["bg"], fg=C["dim"], font=(fam, 9)).pack(anchor="w", pady=(10, 3))
+        le = tk.Entry(body, width=58, bg=C["step_in"], fg=C["text"],
+                      insertbackground=C["caret_col"], relief="flat", font=self.font)
+        le.pack(fill="x", ipady=4)
+        le.insert(0, cur.get("log", ""))
+        msg = tk.Label(body, text="", bg=C["bg"], fg=C["red2"], font=(fam, 9), anchor="w", justify="left")
+        msg.pack(fill="x", pady=(8, 0))
+
+        def ok():
+            cond, log = ce.get().strip(), le.get().strip()
+            if cond:
+                try:
+                    compile(cond, "<condition>", "eval")
+                except SyntaxError:
+                    msg.config(text="The condition is not a valid Python expression.")
+                    return
+            for expr in re.findall(r"\{([^{}]+)\}", log):
+                try:
+                    compile(expr.strip(), "<log>", "eval")
+                except SyntaxError:
+                    msg.config(text="'" + expr + "' is not a valid expression.")
+                    return
+            self.bp_set_extra(line, cond, log)
+            if line not in self.bp_lines():
+                t.tag_add("bp", f"{line}.0", f"{line + 1}.0")
+            w.destroy()
+            self.redraw_lnums()
+
+        def remove():
+            t.tag_remove("bp", f"{line}.0", f"{line + 1}.0")
+            self.bp_set_extra(line, "", "")
+            w.destroy()
+            self.redraw_lnums()
+
+        row = tk.Frame(body, bg=C["bg"])
+        row.pack(fill="x", pady=(12, 0))
+        for txt, fn, bg, fg in (("Save", ok, C["accent"], C["bg"]),
+                                ("Cancel", w.destroy, C["step_btn"], C["step_btn_fg"]),
+                                ("Remove breakpoint", remove, C["step_btn"], C["step_btn_fg"])):
+            tk.Button(row, text=txt, command=fn, bd=0, relief="flat", padx=14, pady=5, bg=bg, fg=fg,
+                      activebackground=bg, activeforeground=fg, cursor="hand2", font=(fam, 10)).pack(
+                side="left" if txt != "Remove breakpoint" else "right", padx=(0, 8))
+        w.bind("<Return>", lambda e: ok())
+        w.bind("<Escape>", lambda e: w.destroy())
+        w.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - w.winfo_width()) // 2
+        y = self.root.winfo_rooty() + 120
+        w.geometry(f"+{max(x, 0)}+{y}")
+        ce.focus_set()
+        w.grab_set()
+
+    def gutter_menu(self, e):
+        t = self.text
+        try:
+            line = int(t.index(f"@0,{e.y}").split(".")[0])
+        except (tk.TclError, ValueError):
+            return
+        has = line in self.bp_lines()
+        m = tk.Menu(self.root, tearoff=0, bg=C["chrome"], fg=C["text"], activebackground=C["sel"],
+                    activeforeground=C["text"], bd=0)
+        m.add_command(label="Remove breakpoint" if has else "Add breakpoint", command=lambda: self.toggle_breakpoint(line))
+        m.add_command(label="Edit condition or log message\u2026", command=lambda: self.edit_breakpoint(line))
+        if line in self.doc.fmap:
+            m.add_separator()
+            m.add_command(label="Fold / unfold", command=lambda: self.toggle_fold(line))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def set_exc_mode(self, mode):
+        self.exc_mode = mode
+        self.settings["exc_mode"] = mode
+        if getattr(self, "exc_var", None) is not None:
+            self.exc_var.set(mode)
+        self.dbg_exc_refresh()
 
     def on_gutter_click(self, e):
         t = self.text
@@ -8223,17 +8562,34 @@ class IDE:
             return
         self.toggle_breakpoint(line)
 
+    def bp_path(self, d):
+        if d.path:
+            return os.path.abspath(d.path)
+        if d is self.run_doc and self.tmpdir:
+            return os.path.abspath(os.path.join(self.tmpdir, "main.py"))
+        return None
+
     def all_breaks(self):
         out = {}
         for d in self.docs:
             lines = self.bp_lines(d)
-            if not lines:
-                continue
-            if d.path:
-                out[os.path.abspath(d.path)] = lines
-            elif d is self.run_doc and self.tmpdir:
-                out[os.path.abspath(os.path.join(self.tmpdir, "main.py"))] = lines
+            p = self.bp_path(d)
+            if lines and p:
+                out[p] = lines
         return out
+
+    def all_bpx(self):
+        out = {}
+        for d in self.docs:
+            p = self.bp_path(d)
+            extra = self.bp_extra(d)
+            if p and extra:
+                out[p] = {str(k): v for k, v in extra.items()}
+        return out
+
+    def dbg_base(self):
+        return {"breaks": self.all_breaks(), "bpx": self.all_bpx(), "watches": list(self.watches),
+                "exc_mode": self.exc_mode}
 
     def start_debug(self):
         if self.dbg_paused:
@@ -8250,8 +8606,14 @@ class IDE:
         srv.bind(("127.0.0.1", 0))
         srv.listen(1)
         port = srv.getsockname()[1]
-        first = {"cmd": "start", "breaks": self.all_breaks(), "watches": list(self.watches),
-                 "stop_first": not self.all_breaks()}
+        first = {"cmd": "start"}
+        first.update(self.dbg_base())
+        to, self.dbg_pending = self.dbg_pending, None
+        if to is not None:
+            p = self.bp_path(self.run_doc)
+            if p:
+                first["to"] = [p, to]
+        first["stop_first"] = not first["breaks"] and "to" not in first
         threading.Thread(target=self.dbg_serve, args=(srv, rid, first), daemon=True).start()
         return runner, str(port)
 
@@ -8293,15 +8655,28 @@ class IDE:
     def dbg_cmd(self, cmd, **extra):
         if not self.dbg_on:
             return
-        msg = {"cmd": cmd, "breaks": self.all_breaks(), "watches": list(self.watches)}
+        msg = {"cmd": cmd}
+        msg.update(self.dbg_base())
         msg.update(extra)
         if not self.dbg_send(msg):
             return
-        if cmd in ("continue", "over", "into", "out"):
+        if cmd in ("continue", "over", "into", "out", "to"):
             self.dbg_paused = False
             self.clear_dbg_line()
             self.dbg_status("Running\u2026")
             self.dbg_btns_state()
+
+    def run_to_cursor(self):
+        line = int(self.text.index("insert").split(".")[0])
+        if self.dbg_on and self.dbg_paused:
+            p = self.bp_path(self.doc)
+            if p:
+                self.dbg_cmd("to", path=p, line=line)
+            return
+        if self.dbg_on:
+            return
+        self.dbg_pending = line
+        self.run(debug=True)
 
     def dbg_step(self, cmd):
         if self.dbg_paused:
@@ -8313,11 +8688,47 @@ class IDE:
             self.dbg_data = m
             self.dbg_paused = True
             self.dbg_sel = m.get("frame", 0)
+            if m.get("new"):
+                self.dbg_n += 1
+                self.dbg_record(m)
             self.dbg_show()
+            if m.get("new") and m.get("exc"):
+                self.out_write("err", "Debugger paused on: " + m["exc"] + "\n")
+            self.insp_refresh_roots()
+        elif t == "inspect":
+            self.insp_event(m)
         elif t == "fail":
             self.out_write("err", "The debugger could not connect. Try again, or use Run (F5).\n")
         elif t == "end":
             pass
+
+    def dbg_scope(self, m):
+        stack = m.get("stack") or []
+        i = min(m.get("frame", 0), len(stack) - 1)
+        if i < 0:
+            return "?"
+        p, ln, fn = stack[i]
+        return f"{os.path.basename(p)}:{fn}"
+
+    def dbg_record(self, m):
+        scope = self.dbg_scope(m)
+        for kind, rows in (("l", m.get("locals") or []), ("g", m.get("globals") or [])):
+            for name, typ, val in rows:
+                key = (scope if kind == "l" else "<globals>", name)
+                h = self.dbg_hist.setdefault(key, [])
+                if not h or h[-1][1] != val:
+                    h.append((self.dbg_n, val))
+                    if len(h) > 200:
+                        del h[0]
+
+    def dbg_changed(self, m, name, kind):
+        key = (self.dbg_scope(m) if kind == "l" else "<globals>", name)
+        h = self.dbg_hist.get(key) or []
+        if len(h) >= 2 and h[-1][0] == self.dbg_n:
+            return h[-2][1]
+        if len(h) == 1 and h[0][0] == self.dbg_n and self.dbg_n > 1:
+            return ""
+        return None
 
     def dbg_select(self, i):
         if self.dbg_paused:
@@ -8361,10 +8772,16 @@ class IDE:
         sel = min(self.dbg_sel, len(stack) - 1)
         path, line, func = stack[sel]
         self.show_location(path, line)
-        self.dbg_status(f"Paused at line {line}" + (f" in {func}" if func != "<module>" else ""))
+        if m.get("exc"):
+            self.dbg_status("Paused on an error")
+        else:
+            self.dbg_status(f"Paused at line {line}" + (f" in {func}" if func != "<module>" else ""))
         v = self.dbg_txt
+        top = v.yview()[0]
         v.config(state="normal")
         v.delete("1.0", "end")
+        if m.get("exc"):
+            v.insert("end", "\u26A0 " + m["exc"] + "\n\n", "exc")
         v.insert("end", "Call stack\n", "h")
         for i, (p, ln, fn) in enumerate(stack):
             tag = f"stk{i}"
@@ -8372,26 +8789,218 @@ class IDE:
             v.insert("end", label, (tag, "cur") if i == sel else (tag,))
             v.tag_bind(tag, "<Button-1>", lambda e, i=i: self.dbg_select(i))
             v.tag_configure(tag)
-        for title, rows in (("Variables", m.get("locals") or []), ("Globals", m.get("globals") or [])):
+        for title, kind, rows in (("Variables", "l", m.get("locals") or []), ("Globals", "g", m.get("globals") or [])):
             if not rows:
                 continue
-            v.insert("end", "\n" + title + "\n", "h")
-            for name, typ, val in rows:
-                v.insert("end", "  " + name, "n")
+            v.insert("end", "\n" + title + "   ", "h")
+            v.insert("end", "(click a name to inspect it and see its history)\n", "dim")
+            for j, (name, typ, val) in enumerate(rows):
+                tag = f"var{kind}{j}"
+                was = self.dbg_changed(m, name, kind) if m.get("frame", 0) == 0 or kind == "g" else None
+                v.insert("end", "  " + ("\u25CF " if was is not None else "  "), ("chg",) if was is not None else ())
+                v.insert("end", name, ("n", tag))
                 v.insert("end", " = ", "dim")
                 v.insert("end", val, "val")
-                v.insert("end", "   " + typ + "\n", "dim")
+                v.insert("end", "   " + typ, "dim")
+                if was:
+                    v.insert("end", "   was " + (was if len(was) < 40 else was[:37] + "..."), "dim")
+                elif was == "":
+                    v.insert("end", "   new", "dim")
+                v.insert("end", "\n")
+                v.tag_bind(tag, "<Button-1>", lambda e, n=name, k=kind: self.open_inspector(n, k))
         v.insert("end", "\nWatch", "h")
-        v.insert("end", "   (type an expression below; click one to remove it)\n", "dim")
+        v.insert("end", "   (type an expression below; click \u2715 to remove one)\n", "dim")
         for i, (expr, val) in enumerate(m.get("watch") or []):
-            tag = f"wch{i}"
+            tag, rm = f"wch{i}", f"wrm{i}"
             bad = val.startswith("<") and "Error" in val
-            v.insert("end", "  " + expr, ("n", tag))
-            v.insert("end", " = ", ("dim", tag))
-            v.insert("end", val + "\n", ("err" if bad else "val", tag))
-            v.tag_bind(tag, "<Button-1>", lambda e, i=i: self.remove_watch(i))
+            v.insert("end", "  \u2715 ", ("dim", rm))
+            v.insert("end", expr, ("n", tag))
+            v.insert("end", " = ", "dim")
+            v.insert("end", val + "\n", "err" if bad else "val")
+            v.tag_bind(rm, "<Button-1>", lambda e, i=i: self.remove_watch(i))
+            v.tag_bind(tag, "<Button-1>", lambda e, x=expr: self.open_inspector(x, "w"))
+        bl = self.bp_summary()
+        if bl:
+            v.insert("end", "\nBreakpoints", "h")
+            v.insert("end", "   (click to jump; right-click the line numbers to edit)\n", "dim")
+            for i, (d, ln, info) in enumerate(bl):
+                tag = f"bpl{i}"
+                name = os.path.basename(d.path) if d.path else "main.py"
+                v.insert("end", f"  {name}:{ln}", ("n", tag))
+                if info.get("cond"):
+                    v.insert("end", "   if " + info["cond"], "val")
+                if info.get("log"):
+                    v.insert("end", "   prints " + info["log"], "log")
+                v.insert("end", "\n")
+                v.tag_bind(tag, "<Button-1>", lambda e, d=d, ln=ln: self.bp_jump(d, ln))
         v.config(state="disabled")
+        v.yview_moveto(top)
         self.dbg_btns_state()
+
+    def bp_summary(self):
+        out = []
+        for d in self.docs:
+            extra = self.bp_extra(d)
+            for ln in self.bp_lines(d):
+                out.append((d, ln, extra.get(ln, {})))
+        return out[:40]
+
+    def bp_jump(self, d, ln):
+        if d is not self.doc:
+            self.switch_to(d)
+        self.goto_line(ln)
+
+    def open_inspector(self, name, kind):
+        if not self.dbg_paused:
+            return
+        if self.insp is None or not self.insp["win"].winfo_exists():
+            self.build_inspector()
+        i = self.insp
+        i["name"], i["kind"] = name, kind
+        i["win"].title(f"Inspect {name}")
+        i["win"].deiconify()
+        i["win"].lift()
+        self.insp_load_root()
+
+    def build_inspector(self):
+        fam = self.ui_font.actual("family")
+        w = tk.Toplevel(self.root)
+        w.configure(bg=C["bg"])
+        w.geometry("680x660+140+80")
+        st = ttk.Style(w)
+        st.configure("Insp.Treeview", background=C["step_in"], fieldbackground=C["step_in"], foreground=C["vars_fg"],
+                     borderwidth=0, rowheight=24, font=self.font)
+        st.map("Insp.Treeview", background=[("selected", C["sel"])], foreground=[("selected", C["text"])])
+        st.configure("Insp.Treeview.Heading", background=C["chrome"], foreground=C["dim"], relief="flat")
+        head = tk.Label(w, text="", bg=C["bg"], fg=C["text"], font=(fam, 11, "bold"), anchor="w", padx=12, pady=8)
+        head.pack(fill="x")
+        tree = ttk.Treeview(w, columns=("value", "type"), style="Insp.Treeview", selectmode="browse", height=12)
+        tree.heading("#0", text="Name")
+        tree.heading("value", text="Value")
+        tree.heading("type", text="Type")
+        tree.column("#0", width=200, stretch=False)
+        tree.column("value", width=300)
+        tree.column("type", width=90, stretch=False)
+        tree.pack(fill="both", expand=True, padx=12)
+        tk.Label(w, text="Full value", bg=C["bg"], fg=C["dim"], font=(fam, 9), anchor="w", padx=12).pack(fill="x", pady=(8, 0))
+        full = tk.Text(w, height=5, wrap="word", bg=C["step_in"], fg=C["vars_fg"], bd=0, highlightthickness=0,
+                       padx=8, pady=6, font=self.font, state="disabled")
+        full.pack(fill="x", padx=12)
+        tk.Label(w, text="History (oldest first)", bg=C["bg"], fg=C["dim"], font=(fam, 9), anchor="w", padx=12).pack(fill="x", pady=(8, 0))
+        hist = tk.Text(w, height=6, wrap="none", bg=C["step_in"], fg=C["vars_fg"], bd=0, highlightthickness=0,
+                       padx=8, pady=6, font=self.font, state="disabled")
+        hist.pack(fill="x", padx=12, pady=(0, 12))
+        self.insp = {"win": w, "tree": tree, "head": head, "full": full, "hist": hist, "nodes": {}, "name": "", "kind": "l"}
+        tree.bind("<<TreeviewOpen>>", self.insp_open)
+        tree.bind("<<TreeviewSelect>>", self.insp_select)
+        w.bind("<Escape>", lambda e: w.destroy())
+
+    def insp_load_root(self):
+        i = self.insp
+        i["tree"].delete(*i["tree"].get_children())
+        i["nodes"] = {}
+        i["pending"] = {}
+        self.insp_req("", i["name"])
+        self.insp_history()
+
+    def insp_req(self, parent, expr):
+        i = self.insp
+        i["pending"][expr] = parent
+        self.dbg_send({"cmd": "inspect", "expr": expr})
+
+    def insp_refresh_roots(self):
+        i = self.insp
+        if i is None or not i["win"].winfo_exists() or not i["name"]:
+            return
+        if i["win"].state() == "withdrawn":
+            return
+        self.insp_load_root()
+
+    def insp_event(self, m):
+        i = self.insp
+        if i is None or not i["win"].winfo_exists():
+            return
+        expr = m.get("expr")
+        parent = i.get("pending", {}).pop(expr, None)
+        if parent is None:
+            return
+        tree = i["tree"]
+        if m.get("error"):
+            if parent == "":
+                i["head"].config(text=f"{i['name']}: {m['error']}")
+            return
+        if parent == "":
+            n = f", {m['len']} items" if m.get("len") is not None else ""
+            i["head"].config(text=f"{i['name']}   ({m['type']}{n})")
+            i["full_text"] = m.get("full", "")
+            self.insp_show_full(m.get("full", ""))
+            parent_iid = ""
+        else:
+            parent_iid = parent
+            for c in tree.get_children(parent_iid):
+                if c.endswith("dummy"):
+                    tree.delete(c)
+        for label, cexpr, typ, val, exp in m.get("children", []):
+            iid = tree.insert(parent_iid, "end", text=label, values=(val, typ))
+            i["nodes"][iid] = cexpr
+            if exp:
+                tree.insert(iid, "end", iid=iid + "dummy", text="\u2026")
+        if m.get("more"):
+            tree.insert(parent_iid, "end", text=f"\u2026 {m['more']} more not shown", values=("", ""))
+
+    def insp_open(self, e):
+        i = self.insp
+        tree = i["tree"]
+        iid = tree.focus()
+        kids = tree.get_children(iid)
+        if iid in i["nodes"] and kids and kids[0].endswith("dummy"):
+            self.insp_req(iid, i["nodes"][iid])
+
+    def insp_select(self, e):
+        i = self.insp
+        sel = i["tree"].selection()
+        if not sel:
+            return
+        item = sel[0]
+        if item in i["nodes"]:
+            vals = i["tree"].item(item, "values")
+            self.insp_show_full(vals[0] if vals else "")
+
+    def insp_show_full(self, text):
+        f = self.insp["full"]
+        f.config(state="normal")
+        f.delete("1.0", "end")
+        f.insert("end", text)
+        f.config(state="disabled")
+
+    def insp_history(self):
+        i = self.insp
+        m = self.dbg_data or {}
+        name, kind = i["name"], i["kind"]
+        if kind == "w":
+            rows = []
+        else:
+            key = ((self.dbg_scope(m) if kind == "l" else "<globals>"), name)
+            rows = self.dbg_hist.get(key) or []
+        h = i["hist"]
+        h.config(state="normal")
+        h.delete("1.0", "end")
+        if not rows:
+            h.insert("end", "No earlier values recorded." if kind != "w" else "History is kept for variables, not watch expressions.")
+        for n, val in rows:
+            h.insert("end", f"pause {n}:  {val}\n")
+        h.config(state="disabled")
+
+    def dbg_exc_refresh(self):
+        b = getattr(self, "dbg_exc_btn", None)
+        if b is not None:
+            names = {"off": "never", "uncaught": "unhandled errors", "all": "every error"}
+            b.config(text="Stop on: " + names.get(self.exc_mode, ""))
+
+    def dbg_exc_cycle(self, e=None):
+        order = ["uncaught", "all", "off"]
+        nxt = order[(order.index(self.exc_mode) + 1) % 3] if self.exc_mode in order else "uncaught"
+        self.set_exc_mode(nxt)
 
     def dbg_status(self, text):
         if self.dbg_lbl is not None:
@@ -8425,25 +9034,29 @@ class IDE:
         self.dbg_lbl = tk.Label(row, text="", bg=C["step_bg"], fg=C["amber"], font=(fam, 10, "bold"), anchor="w")
         self.dbg_lbl.pack(side="left")
         self.dbg_btn_list = []
-        for txt, cmd in (("Stop", None), ("Out", "out"), ("Into", "into"), ("Over", "over"), ("Continue", "continue")):
+        for txt, cmd in (("Stop", None), ("To cursor", "to"), ("Out", "out"), ("Into", "into"), ("Over", "over"), ("Continue", "continue")):
             if cmd is None:
                 b = tk.Button(row, text=txt, command=self.stop, bd=0, relief="flat", padx=10, pady=3,
                               bg=C["step_btn"], fg=C["step_btn_fg"], activebackground=C["step_btn_act"],
                               activeforeground=C["step_btn_fg"], cursor="hand2", font=(fam, 9))
             else:
-                b = tk.Button(row, text=txt, command=lambda c=cmd: self.dbg_step(c), bd=0, relief="flat", padx=10,
+                b = tk.Button(row, text=txt, command=(self.run_to_cursor if cmd == "to" else (lambda c=cmd: self.dbg_step(c))), bd=0, relief="flat", padx=10,
                               pady=3, bg=C["step_btn"], fg=C["step_btn_fg"], activebackground=C["step_btn_act"],
                               activeforeground=C["step_btn_fg"], cursor="hand2", font=(fam, 9),
                               disabledforeground=C["disabled"])
                 self.dbg_btn_list.append(b)
             b.pack(side="right", padx=(4, 0))
         sc = ttk.Scrollbar(df, orient="vertical", style="Dark.Vertical.TScrollbar")
-        txt = tk.Text(df, height=14, wrap="none", state="disabled", font=self.font, bg=C["step_in"], fg=C["vars_fg"],
+        txt = tk.Text(df, height=16, wrap="none", state="disabled", font=self.font, bg=C["step_in"], fg=C["vars_fg"],
                       bd=0, highlightthickness=0, padx=10, pady=6, cursor="arrow", yscrollcommand=sc.set,
                       selectbackground=C["sel"])
         sc.config(command=txt.yview)
         ent_row = tk.Frame(df, bg=C["step_bg"], padx=10, pady=6)
         ent_row.pack(side="bottom", fill="x")
+        self.dbg_exc_btn = tk.Label(ent_row, text="", bg=C["step_bg"], fg=C["dim"], font=self.ui_font, cursor="hand2", padx=8)
+        self.dbg_exc_btn.pack(side="right")
+        self.dbg_exc_btn.bind("<Button-1>", self.dbg_exc_cycle)
+        self.dbg_exc_refresh()
         tk.Label(ent_row, text="Watch", bg=C["step_bg"], fg=C["dim"], font=self.ui_font).pack(side="left", padx=(0, 8))
         self.dbg_entry = tk.Entry(ent_row, bg=C["bg"], fg=C["outfg"], insertbackground=C["caret_col"], relief="flat",
                                   font=self.font)
@@ -8457,6 +9070,9 @@ class IDE:
         txt.tag_configure("dim", foreground=C["vars_dim"])
         txt.tag_configure("err", foreground=C["o_err"])
         txt.tag_configure("cur", background=C["stepline"])
+        txt.tag_configure("exc", foreground=C["o_err"], font=self.font_bold())
+        txt.tag_configure("chg", foreground=C["amber"])
+        txt.tag_configure("log", foreground=C["cyan"])
         self.dbg_txt = txt
 
     def dbg_end(self):
@@ -8478,6 +9094,8 @@ class IDE:
                 pass
 
     def show_debug_panel(self):
+        self.dbg_hist = {}
+        self.dbg_n = 0
         self.dbg_frame.pack(side="top", fill="x", after=self._head)
         self.dbg_txt.config(state="normal")
         self.dbg_txt.delete("1.0", "end")

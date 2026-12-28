@@ -12,8 +12,9 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - simple type mistakes: `"Age: " + age` when `age` is a number, `input()` compared with a number,
   `for i in len(x)`, `range(len(x) / 2)`, `math.sqroot(4)`
 
-## What is new in 1.6.3, 1.6.2, 1.6.1, 1.6.0, 1.5.6, 1.5.5, 1.5.4, 1.5.3, 1.5.2, 1.5.1 and 1.5.0
+## What is new in 1.6.4, 1.6.3, 1.6.2, 1.6.1, 1.6.0, 1.5.6, 1.5.5, 1.5.4, 1.5.3, 1.5.2, 1.5.1 and 1.5.0
 
+- **1.6.4:** debugger upgrade: conditional breakpoints, logpoints, stop on errors (unhandled or every one), variable history, expandable variable inspector, run to cursor, breakpoint list.
 - **1.6.3:** multi-cursor editing, code folding, breadcrumbs, smarter autocomplete with automatic imports, Markdown preview, file encoding selector, block navigation.
 - **1.6.2:** Code Quality Center (score, bugs, unused code, complexity, docs, style, duplicates, optional Ruff and Pylint), focus and zen mode, save output.
 - **1.6.1:** Learn Python: practice exercises with tests, predict-the-output, error lessons, variable visualizer, beginner examples.
@@ -68,7 +69,7 @@ pane. Mistakes are also underlined in the editor while you type, before you run 
 - PyIDE checks this repository's latest GitHub Release when it starts. When a newer version exists, an
   amber **Update** button appears in the toolbar. One click downloads the new installer, closes PyIDE and
   opens the installer, which upgrades the app in place. Settings and files are kept.
-- To publish an update: `git tag v1.6.3 && git push origin v1.6.3`. GitHub builds the installer and attaches it.
+- To publish an update: `git tag v1.6.4 && git push origin v1.6.4`. GitHub builds the installer and attaches it.
 
 ## Editor
 
@@ -235,7 +236,7 @@ The `releases/` folder keeps the source of each version (`pyide-1.5.4.py`, ...).
 
     git tag v1.5.4 && git push origin v1.5.4
     git tag v1.5.5 && git push origin v1.5.5
-    git tag v1.6.3 && git push origin v1.6.3
+    git tag v1.6.4 && git push origin v1.6.4
 
 The highest tag becomes the "Latest" release, whatever order the builds finish in. For the next version, copy `pyide.py` to `releases/pyide-X.Y.Z.py` before tagging.
 
